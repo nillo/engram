@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Mem Brain Inspector</title>
+    <style>
+      :root { color-scheme: light dark; font-family: Inter, ui-sans-serif, system-ui, sans-serif; }
+      body { margin: 0; background: Canvas; color: CanvasText; }
+      header { padding: 20px 24px; border-bottom: 1px solid color-mix(in srgb, CanvasText 14%, transparent); }
+      main { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 16px; padding: 20px; }
+      section { border: 1px solid color-mix(in srgb, CanvasText 14%, transparent); border-radius: 8px; padding: 14px; min-height: 180px; }
+      h1 { font-size: 20px; margin: 0 0 6px; }
+      h2 { font-size: 15px; margin: 0 0 10px; }
+      input, button { font: inherit; padding: 8px 10px; }
+      button { cursor: pointer; }
+      .toolbar { display: flex; gap: 8px; align-items: center; margin-top: 12px; }
+      pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; line-height: 1.4; }
+      .muted { color: color-mix(in srgb, CanvasText 60%, transparent); font-size: 13px; }
+    </style>
+  </head>
+  <body>
+    <header>
+      <h1>Mem Brain Inspector</h1>
+      <div class="muted">Local-only view over lessons, inbox, audit, evals, and active packet preview.</div>
+      <div class="toolbar">
+        <input id="baseUrl" value="http://localhost:8000" aria-label="Mem API base URL">
+        <input id="scope" value="global" aria-label="Scope">
+        <button id="refresh">Refresh</button>
+      </div>
+    </header>
+    <main>
+      <section><h2>Lessons</h2><pre id="lessons">loading...</pre></section>
+      <section><h2>Inbox</h2><pre id="inbox">loading...</pre></section>
+      <section><h2>Audit</h2><pre id="audit">loading...</pre></section>
+      <section><h2>Eval</h2><pre id="eval">loading...</pre></section>
+      <section><h2>Packet Preview</h2><pre id="packet">loading...</pre></section>
+    </main>
+    <script>
+      const $ = (id) => document.getElementById(id);
+      async function json(path, options) {
+        const res = await fetch($("baseUrl").value + path, options);
+        return await res.json();
+      }
+      async function refresh() {
+        const scope = encodeURIComponent($("scope").value);
+        $("lessons").textContent = JSON.stringify(await json(`/v1/lessons?scope=${scope}`), null, 2);
+        $("inbox").textContent = JSON.stringify(await json(`/v1/inbox?scope=${scope}`), null, 2);
+        $("audit").textContent = JSON.stringify(await json(`/v1/audit?scope=${scope}`), null, 2);
+        $("eval").textContent = JSON.stringify(await json("/v1/evals/run", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ scope: $("scope").value, name: "inspector" })
+        }), null, 2);
+        const packet = await json("/v1/think", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ scope: $("scope").value, goal: "What should the agent avoid repeating?", budget_tokens: 1200 })
+        });
+        $("packet").textContent = packet.context_packet || JSON.stringify(packet, null, 2);
+      }
+      $("refresh").addEventListener("click", refresh);
+      refresh().catch((err) => {
+        for (const id of ["lessons", "inbox", "audit", "eval", "packet"]) $(id).textContent = String(err);
+      });
+    </script>
+  </body>
+</html>

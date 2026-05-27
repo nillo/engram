@@ -1,0 +1,46 @@
+{
+  "hooks": {
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "uv run mem-hook UserPromptSubmit --agent claude-code"
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "Bash|Edit|MultiEdit|Write|Read",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "uv run mem-hook PostToolUse --agent claude-code"
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "uv run mem-hook Stop --agent claude-code"
+          }
+        ]
+      }
+    ],
+    "PreCompact": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "uv run mem-hook PreCompact --agent claude-code"
+          }
+        ]
+      }
+    ]
+  }
+}
+

@@ -1,0 +1,20 @@
+{
+  "hooks": {
+    "UserPromptSubmit": [
+      {
+        "command": "uv run mem-hook UserPromptSubmit --agent cline"
+      }
+    ],
+    "PostToolUse": [
+      {
+        "command": "uv run mem-hook PostToolUse --agent cline"
+      }
+    ],
+    "Stop": [
+      {
+        "command": "uv run mem-hook Stop --agent cline"
+      }
+    ]
+  }
+}
+

@@ -1,0 +1,12 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "mcpServers": {
+    "mem": {
+      "type": "stdio",
+      "command": "uv",
+      "args": ["run", "mem-mcp"],
+      "env": {}
+    }
+  }
+}
+

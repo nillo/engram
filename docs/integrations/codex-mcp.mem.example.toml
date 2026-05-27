@@ -1,0 +1,4 @@
+[mcp_servers.mem]
+command = "uv"
+args = ["run", "mem-mcp"]
+
