@@ -85,6 +85,7 @@ engram-hook UserPromptSubmit --agent claude-code
 ```bash
 uv run mem init
 uv run mem observe "User prefers concise engineering plans" --scope demo
+uv run mem observe "Maybe FragileIdea exists." --scope demo --kind assistant --actor assistant
 uv run mem think "How should I answer this user?" --scope demo
 uv run mem lessons --scope demo
 uv run mem inbox --scope demo
@@ -93,6 +94,10 @@ uv run mem setup claude
 uv run mem doctor
 uv run mem sleep --scope demo
 ```
+
+`mem observe` defaults to `--kind user --actor user`. Use `--kind assistant`
+or `--kind tool` when recording inferred agent context that should pass through
+the Memory Inbox before it becomes active recall.
 
 ## MCP
 
