@@ -334,4 +334,6 @@ class SetupPlan(BaseModel):
     dry_run: bool = True
     commands: list[str] = Field(default_factory=list)
     files: list[str] = Field(default_factory=list)
+    target_files: list[str] = Field(default_factory=list)
+    applied_files: list[str] = Field(default_factory=list)
     checks: list[str] = Field(default_factory=list)

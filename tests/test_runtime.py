@@ -379,8 +379,31 @@ def test_eval_setup_and_replay_surfaces() -> None:
 
     assert any(metric.name == "lesson_count" for metric in run.metrics)
     assert "docs/integrations/claude-settings.mem.example.json" in setup.files
+    assert "CLAUDE.md" in setup.target_files
     assert replay["events"]
     assert replayed["events_replayed"] >= 1
+
+
+def test_setup_apply_writes_agent_instruction_files(monkeypatch, tmp_path) -> None:
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "AGENTS.md").write_text("# Existing Agent Rules\n\nKeep this line.\n", encoding="utf-8")
+    mem = runtime()
+
+    plan = mem.setup_plan(SetupRequest(agent="all", dry_run=False))
+
+    assert {"AGENTS.md", "CLAUDE.md", "OPENCODE.md", "CLINE.md"}.issubset(set(plan.applied_files))
+    agents = (tmp_path / "AGENTS.md").read_text(encoding="utf-8")
+    claude = (tmp_path / "CLAUDE.md").read_text(encoding="utf-8")
+    assert "Keep this line." in agents
+    assert "<!-- engram:start -->" in agents
+    assert "mem_prepare" in agents
+    assert "Engram Memory Instructions for Claude Code" in claude
+
+    plan_again = mem.setup_plan(SetupRequest(agent="codex", dry_run=False))
+    agents_again = (tmp_path / "AGENTS.md").read_text(encoding="utf-8")
+
+    assert plan_again.applied_files == ["AGENTS.md"]
+    assert agents_again.count("<!-- engram:start -->") == 1
 
 
 def test_memory_intent_limits_context_packet() -> None:

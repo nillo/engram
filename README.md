@@ -179,6 +179,12 @@ uv run mem init
 uv run uvicorn mem.app:app --app-dir server --reload
 ```
 
+Write/update agent instruction files with an Engram-owned marker block:
+
+```bash
+uv run mem setup all --apply
+```
+
 Global CLI wrapper:
 
 ```bash
@@ -203,6 +209,7 @@ uv run mem error-book --scope demo --mode structured
 uv run mem inbox --scope demo
 uv run mem eval run --scope demo
 uv run mem setup claude
+uv run mem setup all --apply
 uv run mem doctor
 uv run mem sleep --scope demo
 ```
@@ -369,6 +376,7 @@ npm --prefix packages/ts-client install
 npm --prefix packages/ts-client run build
 cd packages/cli && npm pack --dry-run
 uv run python scripts/live_score.py
+uv run mem setup all
 ```
 
 The repository should be clean after removing generated caches and build

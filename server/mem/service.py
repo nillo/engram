@@ -59,6 +59,10 @@ def new_id(prefix: str) -> str:
     return f"{prefix}_{uuid.uuid4().hex[:16]}"
 
 
+ENGRAM_BLOCK_START = "<!-- engram:start -->"
+ENGRAM_BLOCK_END = "<!-- engram:end -->"
+
+
 class MemoryRuntime:
     def __init__(self, db_path: str | Path = ".mem/mem.sqlite3") -> None:
         self.db = Database(db_path)
@@ -517,9 +521,21 @@ class MemoryRuntime:
 
     def setup_plan(self, request: SetupRequest) -> SetupPlan:
         agents = ["claude", "codex", "opencode", "cline"] if request.agent == "all" else [request.agent]
-        files = []
+        files: list[str] = []
+        target_files: list[str] = []
         commands = ["uv sync --extra dev", "uv run mem init"]
-        checks = ["uv run mem --help", "uv run mem-mcp", "uv run mem-hook UserPromptSubmit --agent claude-code"]
+        checks = [
+            "uv run mem --help",
+            "uv run mem-mcp",
+            "uv run mem-hook UserPromptSubmit --agent claude-code",
+            f"uv run mem setup {request.agent}",
+        ]
+        doc_targets = {
+            "claude": "CLAUDE.md",
+            "codex": "AGENTS.md",
+            "opencode": "OPENCODE.md",
+            "cline": "CLINE.md",
+        }
         for agent in agents:
             if agent == "claude":
                 files.append("docs/integrations/claude-settings.mem.example.json")
@@ -529,12 +545,75 @@ class MemoryRuntime:
                 files.append("docs/integrations/opencode-mcp.mem.example.json")
             elif agent == "cline":
                 files.append("docs/integrations/cline-hooks.mem.example.json")
-        plan = SetupPlan(agent=request.agent, dry_run=request.dry_run, commands=commands, files=files, checks=checks)
+            if agent in doc_targets and doc_targets[agent] not in target_files:
+                target_files.append(doc_targets[agent])
+        applied_files = [] if request.dry_run else self._apply_agent_instruction_files(agents)
+        plan = SetupPlan(
+            agent=request.agent,
+            dry_run=request.dry_run,
+            commands=commands,
+            files=files,
+            target_files=target_files,
+            applied_files=applied_files,
+            checks=checks,
+        )
         self.db.execute(
             "INSERT INTO setup_checks(id, agent, dry_run, plan_json, created_at) VALUES (?, ?, ?, ?, ?)",
             (new_id("set"), request.agent, 1 if request.dry_run else 0, plan.model_dump_json(), now()),
         )
         return plan
+
+    def _apply_agent_instruction_files(self, agents: list[str]) -> list[str]:
+        applied: list[str] = []
+        targets = {
+            "claude": "CLAUDE.md",
+            "codex": "AGENTS.md",
+            "opencode": "OPENCODE.md",
+            "cline": "CLINE.md",
+        }
+        for agent in agents:
+            target = targets.get(agent)
+            if not target:
+                continue
+            path = Path.cwd() / target
+            content = self._agent_instruction_block(agent)
+            self._upsert_marked_block(path, content)
+            applied.append(target)
+        return applied
+
+    def _upsert_marked_block(self, path: Path, block: str) -> None:
+        existing = path.read_text(encoding="utf-8") if path.exists() else f"# {path.stem} Instructions\n"
+        if ENGRAM_BLOCK_START in existing and ENGRAM_BLOCK_END in existing:
+            before, rest = existing.split(ENGRAM_BLOCK_START, 1)
+            _, after = rest.split(ENGRAM_BLOCK_END, 1)
+            updated = f"{before.rstrip()}\n\n{block}\n{after.lstrip()}"
+        else:
+            updated = f"{existing.rstrip()}\n\n{block}\n"
+        path.write_text(updated, encoding="utf-8")
+
+    def _agent_instruction_block(self, agent: str) -> str:
+        names = {
+            "claude": "Claude Code",
+            "codex": "Codex",
+            "opencode": "OpenCode",
+            "cline": "Cline",
+        }
+        label = names.get(agent, agent)
+        return f"""{ENGRAM_BLOCK_START}
+## Engram Memory Instructions for {label}
+
+Use Engram as the engineering memory layer for this repository.
+
+- Before non-trivial coding work, call `mem_prepare` with the current goal, repo scope, and known files/symbols.
+- Start durable work with `mem_start` when the task spans meaningful implementation or debugging.
+- During work, call `mem_record` for decisions, rejected approaches, failed commands, test results, user corrections, file references, and remaining open loops.
+- Before retrying known failure areas, inspect `mem_lessons` and `mem_error_book` with `mode: "structured"`.
+- Before final response, call `mem_finish` with the outcome, tests run, files touched, and remaining risk.
+- Use `mem_inbox`, `mem_inspect`, and `mem_audit` when recalled memory looks stale, weak, or surprising.
+- Use Engram for engineering experience only. Do not treat it as a source-code index or a replacement for tests.
+
+If MCP tools are unavailable, use the CLI fallback: `uv run mem ...`.
+{ENGRAM_BLOCK_END}"""
 
     def doctor(self) -> dict[str, Any]:
         return {
