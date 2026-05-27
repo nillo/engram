@@ -179,11 +179,16 @@ uv run mem init
 uv run uvicorn mem.app:app --app-dir server --reload
 ```
 
-Write/update agent instruction files with an Engram-owned marker block:
+Write/update detected agent instruction files with an Engram-owned marker block:
 
 ```bash
 uv run mem setup all --apply
 ```
+
+`setup all` auto-detects existing instruction files in the current directory
+such as `AGENTS.md`, `CLAUDE.md`, `OPENCODE.md`, or `CLINE.md`. To create a
+specific agent file explicitly, pass that agent name, for example
+`uv run mem setup claude --apply`.
 
 Global CLI wrapper:
 

@@ -520,7 +520,7 @@ class MemoryRuntime:
         return run
 
     def setup_plan(self, request: SetupRequest) -> SetupPlan:
-        agents = ["claude", "codex", "opencode", "cline"] if request.agent == "all" else [request.agent]
+        agents = self._setup_agents(request.agent)
         files: list[str] = []
         target_files: list[str] = []
         commands = ["uv sync --extra dev", "uv run mem init"]
@@ -562,6 +562,21 @@ class MemoryRuntime:
             (new_id("set"), request.agent, 1 if request.dry_run else 0, plan.model_dump_json(), now()),
         )
         return plan
+
+    def _setup_agents(self, agent: str) -> list[str]:
+        if agent != "all":
+            return [agent]
+        detected = [
+            name
+            for name, path in {
+                "claude": "CLAUDE.md",
+                "codex": "AGENTS.md",
+                "opencode": "OPENCODE.md",
+                "cline": "CLINE.md",
+            }.items()
+            if (Path.cwd() / path).exists()
+        ]
+        return detected or ["codex"]
 
     def _apply_agent_instruction_files(self, agents: list[str]) -> list[str]:
         applied: list[str] = []
