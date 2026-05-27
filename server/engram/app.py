@@ -1,12 +1,20 @@
 from __future__ import annotations
 
 import os
+import time
+from collections import defaultdict, deque
 
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 
+from .branding import DEFAULT_DB_PATH, PRODUCT_NAME
+from .version import __version__
 from .models import (
+    BenchmarkRunRequest,
     CommitRequest,
     EvalRunRequest,
+    MemoryFeedbackRequest,
     MemoryReviewUpdateRequest,
     MemoryUpdateRequest,
     ObservedEvent,
@@ -18,12 +26,48 @@ from .models import (
     WorkPrepareRequest,
     WorkStartRequest,
 )
+from .project import project_metadata
 from .service import MemoryRuntime
 
 
 def create_app() -> FastAPI:
-    app = FastAPI(title="Mem", version="0.3.2")
-    runtime = MemoryRuntime(os.getenv("MEM_DB_PATH", ".mem/mem.sqlite3"))
+    app = FastAPI(title=PRODUCT_NAME, version=__version__)
+    cors_origins = [origin.strip() for origin in os.getenv("ENGRAM_CORS_ORIGINS", "").split(",") if origin.strip()]
+    if cors_origins:
+        app.add_middleware(
+            CORSMiddleware,
+            allow_origins=cors_origins,
+            allow_methods=["GET", "POST", "PATCH"],
+            allow_headers=["authorization", "content-type"],
+        )
+    token = os.getenv("ENGRAM_API_TOKEN")
+    if os.getenv("ENGRAM_SERVER_MODE", "local").lower() == "team":
+        if not token:
+            raise RuntimeError("team mode requires ENGRAM_API_TOKEN")
+        if "ENGRAM_DB_PATH" not in os.environ:
+            raise RuntimeError("team mode requires explicit ENGRAM_DB_PATH")
+    max_body_bytes = int(os.getenv("ENGRAM_MAX_BODY_BYTES", "1048576"))
+    rate_limit = int(os.getenv("ENGRAM_RATE_LIMIT_PER_MINUTE", "120"))
+    request_times: dict[str, deque[float]] = defaultdict(deque)
+
+    @app.middleware("http")
+    async def hardening(request: Request, call_next):
+        if token and request.method != "OPTIONS" and request.headers.get("authorization") != f"Bearer {token}":
+            return JSONResponse({"detail": "missing or invalid bearer token"}, status_code=401)
+        length = request.headers.get("content-length")
+        if length and int(length) > max_body_bytes:
+            return JSONResponse({"detail": "request too large"}, status_code=413)
+        if request.method in {"POST", "PATCH", "DELETE"} and rate_limit > 0:
+            key = request.client.host if request.client else "local"
+            now_ts = time.monotonic()
+            bucket = request_times[key]
+            while bucket and now_ts - bucket[0] > 60:
+                bucket.popleft()
+            if len(bucket) >= rate_limit:
+                return JSONResponse({"detail": "rate limit exceeded"}, status_code=429)
+            bucket.append(now_ts)
+        return await call_next(request)
+    runtime = MemoryRuntime(os.getenv("ENGRAM_DB_PATH", DEFAULT_DB_PATH))
 
     @app.get("/health")
     def health() -> dict[str, str]:
@@ -44,6 +88,13 @@ def create_app() -> FastAPI:
     @app.post("/v1/sleep")
     def sleep(request: SleepRequest):
         return runtime.sleep(request)
+
+    @app.post("/v1/feedback")
+    def feedback(request: MemoryFeedbackRequest):
+        try:
+            return runtime.feedback_memory(request)
+        except ValueError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
 
     @app.post("/v1/work/start")
     def work_start(request: WorkStartRequest):
@@ -134,13 +185,38 @@ def create_app() -> FastAPI:
     def eval_run(request: EvalRunRequest):
         return runtime.run_eval(request)
 
+    @app.post("/v1/benchmarks/run")
+    def benchmark_run(request: BenchmarkRunRequest):
+        return runtime.run_benchmark(request)
+
+    @app.get("/v1/projects/current")
+    def current_project():
+        return project_metadata()
+
     @app.post("/v1/setup")
     def setup(request: SetupRequest):
-        return runtime.setup_plan(request)
+        if not request.dry_run and os.getenv("ENGRAM_TRUSTED_SETUP") != "1":
+            raise HTTPException(status_code=403, detail="set ENGRAM_TRUSTED_SETUP=1 or use the local CLI to write setup files")
+        try:
+            return runtime.setup_plan(request)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     @app.get("/v1/doctor")
     def doctor():
         return runtime.doctor()
+
+    @app.post("/v1/fts/rebuild")
+    def fts_rebuild(scope: str | None = Query(default=None)):
+        return runtime.rebuild_fts(scope)
+
+    @app.post("/v1/embeddings/rebuild")
+    def embeddings_rebuild(scope: str | None = Query(default=None)):
+        return runtime.rebuild_embeddings(scope)
+
+    @app.get("/v1/integrity/verify")
+    def integrity_verify(scope: str | None = Query(default=None)):
+        return runtime.verify_integrity(scope)
 
     @app.get("/v1/replay/export")
     def replay_export(scope: str = Query(default="global")):

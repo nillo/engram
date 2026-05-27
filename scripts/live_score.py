@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import json
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -11,10 +10,12 @@ from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1]
 SCOPE = "live/score"
+DEMO_FILE = "server/engram/recall_service.py"
+DEMO_SYMBOL = "RecallService._expand_graph"
 
 
 def main() -> int:
-    command = ["engram"] if shutil.which("engram") else ["uv", "run", "mem"]
+    command = ["uv", "run", "engram"]
     with tempfile.TemporaryDirectory(prefix="engram-live-score-") as tmp:
         temp = Path(tmp)
         db = temp / "score.sqlite3"
@@ -37,9 +38,9 @@ def main() -> int:
             "test_failed",
             "Streaming recall failed because activation reused a stale graph edge and repeated a prior SQL alias mistake.",
             "--file",
-            "server/mem/service.py",
+            DEMO_FILE,
             "--symbol",
-            "MemoryRuntime._expand_graph",
+            DEMO_SYMBOL,
             "--command",
             "uv run pytest -q",
             "--test",
@@ -50,9 +51,9 @@ def main() -> int:
             "record",
             session_id,
             "approach_rejected",
-            "Do not fix recall by indexing the whole codebase; Mem should store experience tags only.",
+            "Do not fix recall by indexing the whole codebase; Engram should store experience tags only.",
             "--file",
-            "server/mem/service.py",
+            DEMO_FILE,
         )
         mem(
             "work",
@@ -60,7 +61,7 @@ def main() -> int:
             session_id,
             "Fixed recall by using explicit link_type metadata, preserved no-code-indexing behavior, and verified pytest.",
             "--file",
-            "server/mem/service.py",
+            DEMO_FILE,
             "--test",
             "tests/test_runtime.py",
         )
@@ -74,6 +75,11 @@ def main() -> int:
             "--actor",
             "assistant",
         )
+        mem("observe", "Fact: Banana dashboards are unrelated decoy memories.", "--scope", SCOPE)
+        stale = mem("observe", "Decision: stale graph edges should always be reused.", "--scope", SCOPE)
+        for memory in stale["memories"]:
+            if "stale graph edges should always be reused" in memory["content"]:
+                mem("memory", memory["id"], "--action", "contradict", "--target-memory-id", memory["id"])
 
         lessons = mem("lessons", "--scope", SCOPE)
         prepare = mem(
@@ -83,9 +89,9 @@ def main() -> int:
             "--scope",
             SCOPE,
             "--file",
-            "server/mem/service.py",
+            DEMO_FILE,
             "--symbol",
-            "MemoryRuntime._expand_graph",
+            DEMO_SYMBOL,
             "--budget",
             "1400",
         )
@@ -93,6 +99,7 @@ def main() -> int:
         inbox = mem("inbox", "--scope", SCOPE)
         error_book = mem("error-book", "--scope", SCOPE, "--mode", "structured")
         doctor = mem("doctor")
+        integrity = mem("integrity", "verify", "--scope", SCOPE)
         replay = mem("replay", "export", "--scope", SCOPE)
         replay_path.write_text(json.dumps(replay), encoding="utf-8")
         replayed = replay_mem("replay", "run", str(replay_path))
@@ -104,12 +111,15 @@ def main() -> int:
             ("lesson_in_prepare_packet", "# Lessons" in packet, 10),
             ("prior_failure_recalled", "SQL alias" in packet or "alias mistake" in packet, 10),
             ("rejected_approach_recalled", "Do not fix recall by indexing the whole codebase" in packet, 10),
-            ("source_tags_preserved", "server/mem/service.py" in packet and "MemoryRuntime._expand_graph" in packet, 8),
+            ("source_tags_preserved", DEMO_FILE in packet and DEMO_SYMBOL in packet, 8),
             ("structured_error_book_cli", has_structured_error_book(error_book), 12),
             ("lesson_recall_eval", metrics.get("lesson_recall_rate", 0) >= 1, 10),
+            ("precision_eval", metrics.get("precision_at_k", 0) > 0, 8),
+            ("decoy_contamination_eval", metrics.get("decoy_contamination_rate", 1) == 0, 8),
             ("stale_suppression_eval", metrics.get("stale_suppression_rate", 0) >= 1, 8),
             ("inbox_quarantine", len(inbox) >= 1, 10),
             ("doctor_counts", doctor.get("lessons", 0) >= 1 and doctor.get("pending_inbox", 0) >= 1, 6),
+            ("integrity_ok", integrity.get("status") == "ok", 8),
             ("replay_works", replayed.get("events_replayed", 0) >= 1, 6),
         ]
 
@@ -125,6 +135,7 @@ def main() -> int:
                 "inbox": len(inbox),
                 "replayed": replayed.get("events_replayed", 0),
                 "error_book": len(error_book),
+                "integrity": integrity.get("status"),
             },
             "metrics": metrics,
             "packet_preview": packet[:1200],

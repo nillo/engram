@@ -3,10 +3,12 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import sys
 from pathlib import Path
 from typing import Any
 
+from .branding import DEFAULT_DB_PATH
 from .models import (
     MemoryPolicyMode,
     SleepRequest,
@@ -16,17 +18,19 @@ from .models import (
     WorkPrepareRequest,
     WorkStartRequest,
 )
+from .project import project_context
 from .service import MemoryRuntime
+from .version import __version__
 
 
 class HookAdapter:
     def __init__(
         self,
-        db_path: str | Path = ".mem/mem.sqlite3",
+        db_path: str | Path = DEFAULT_DB_PATH,
         policy_mode: MemoryPolicyMode | str = MemoryPolicyMode.ASSIST,
     ) -> None:
         self.runtime = MemoryRuntime(db_path)
-        self.session_file = Path(".mem/hook_sessions.json")
+        self.session_file = Path(".engram/hook_sessions.json")
         self.policy_mode = MemoryPolicyMode(policy_mode)
 
     def run(self, event: str, agent: str, payload: dict[str, Any]) -> int:
@@ -57,7 +61,7 @@ class HookAdapter:
         )
         print(context.workspace.context_packet)
         if context.warnings:
-            print("\n# Mem Warnings")
+            print("\n# Engram Warnings")
             for warning in context.warnings[:6]:
                 print(f"- [{warning.type.value} id={warning.id}] {warning.content}")
         return 0
@@ -66,7 +70,7 @@ class HookAdapter:
         session_id = self._load_session(self._session_key(payload))
         if not session_id:
             if self.policy_mode == MemoryPolicyMode.ENFORCE:
-                return self._policy_violation("mem_prepare has not run for this agent session")
+                return self._policy_violation("engram_prepare has not run for this agent session")
             start = self.runtime.start_work(WorkStartRequest(goal="Implicit hook session", scope=scope, agent=agent))
             session_id = start.session_id
         tool_name = str(self._first(payload, ["tool_name", "name"]) or "tool")
@@ -94,7 +98,7 @@ class HookAdapter:
         session_id = self._load_session(self._session_key(payload))
         if not session_id:
             if self.policy_mode == MemoryPolicyMode.ENFORCE:
-                return self._policy_violation("mem_finish cannot run because no Engram work session exists")
+                return self._policy_violation("engram_finish cannot run because no Engram work session exists")
             return 0
         outcome = self._first(payload, ["response", "final_response", "message", "summary"]) or "Agent turn stopped."
         self.runtime.finish_work(
@@ -111,8 +115,8 @@ class HookAdapter:
         if event in {"UserPromptSubmit", "SessionStart", "TaskStart"}:
             print(
                 "# Engram Advisory\n"
-                "Use mem_prepare before non-trivial work, mem_record for failures/decisions, "
-                "and mem_finish before the final response."
+                "Use engram_prepare before non-trivial work, engram_record for failures/decisions, "
+                "and engram_finish before the final response."
             )
         return 0
 
@@ -121,7 +125,7 @@ class HookAdapter:
         return 2
 
     def _scope(self, payload: dict[str, Any]) -> str:
-        explicit = os.getenv("MEM_SCOPE")
+        explicit = os.getenv("ENGRAM_SCOPE")
         if explicit:
             return explicit
         cwd = (
@@ -129,7 +133,7 @@ class HookAdapter:
             or self._first(payload, ["cwd", "workspace", "project_dir", "root"])
             or os.getcwd()
         )
-        return Path(str(cwd)).resolve().name
+        return project_context(cwd).scope
 
     def _session_key(self, payload: dict[str, Any]) -> str:
         return str(self._first(payload, ["session_id", "conversation_id", "task_id"]) or "default")
@@ -159,14 +163,36 @@ class HookAdapter:
     def _kind_for_tool(self, event: str, tool_name: str, tool_input: Any, tool_response: Any) -> WorkEventKind:
         content = self._summarize_tool(tool_name, tool_input, tool_response).lower()
         if tool_name.lower() in {"bash", "shell", "terminal"}:
-            if any(marker in content for marker in ["failed", "error", "exit code 1", "exit_code\": 1", "traceback"]):
+            exit_code = self._exit_code(tool_response)
+            looks_like_test = "pytest" in content or " test" in content or "tests/" in content
+            if exit_code is not None and exit_code != 0:
+                return WorkEventKind.TEST_FAILED if looks_like_test else WorkEventKind.COMMAND_RUN
+            if exit_code == 0 and looks_like_test and self._has_test_pass_summary(content):
+                return WorkEventKind.TEST_PASSED
+            if exit_code is None and looks_like_test and self._has_test_failure_summary(content):
                 return WorkEventKind.TEST_FAILED if "test" in content or "pytest" in content else WorkEventKind.COMMAND_RUN
-            if "passed" in content or "10 passed" in content:
+            if exit_code is None and self._has_test_pass_summary(content):
                 return WorkEventKind.TEST_PASSED
             return WorkEventKind.COMMAND_RUN
         if tool_name.lower() in {"edit", "multiedit", "write"}:
             return WorkEventKind.FILE_REFERENCED
         return WorkEventKind.NOTE
+
+    def _exit_code(self, value: Any) -> int | None:
+        if isinstance(value, dict):
+            for key in ("exit_code", "exitCode", "status", "returncode"):
+                raw = value.get(key)
+                if isinstance(raw, int):
+                    return raw
+                if isinstance(raw, str) and raw.isdigit():
+                    return int(raw)
+        return None
+
+    def _has_test_pass_summary(self, content: str) -> bool:
+        return bool(re.search(r"\b\d+\s+passed\b", content) or re.search(r"=+\s*passed\s+in\s+", content))
+
+    def _has_test_failure_summary(self, content: str) -> bool:
+        return bool(re.search(r"\b\d+\s+failed\b", content) or "traceback (most recent call last)" in content)
 
     def _files(self, value: Any) -> list[str]:
         found: list[str] = []
@@ -217,14 +243,15 @@ class HookAdapter:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(prog="mem-hook")
+    parser = argparse.ArgumentParser(prog=Path(sys.argv[0]).name or "engram-hook")
+    parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     parser.add_argument("event", nargs="?", default="")
-    parser.add_argument("--agent", default=os.getenv("MEM_AGENT", "generic"))
-    parser.add_argument("--db", default=os.getenv("MEM_DB_PATH", ".mem/mem.sqlite3"))
+    parser.add_argument("--agent", default=os.getenv("ENGRAM_AGENT", "generic"))
+    parser.add_argument("--db", default=os.getenv("ENGRAM_DB_PATH", DEFAULT_DB_PATH))
     parser.add_argument(
         "--policy",
         choices=[mode.value for mode in MemoryPolicyMode],
-        default=os.getenv("MEM_POLICY_MODE", MemoryPolicyMode.ASSIST.value),
+        default=os.getenv("ENGRAM_POLICY_MODE", MemoryPolicyMode.ASSIST.value),
     )
     args = parser.parse_args()
     raw = sys.stdin.read().strip()

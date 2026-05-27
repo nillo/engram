@@ -1,18 +1,71 @@
-# Mem Architecture
+# Engram Architecture
 
-Mem is an external cognitive runtime. The LLM remains a stateless black box;
-Mem provides persistent memory, attention, recall, and consolidation.
+Engram is an external cognitive runtime. The LLM remains a stateless black box;
+Engram provides persistent memory, attention, recall, and consolidation.
 
-```text
-observe event
--> sensory worker
--> episodic / semantic / procedural workers
--> graph worker
--> activation worker
--> workspace compiler
--> LLM caller
--> commit outcome
--> sleep consolidation
+```mermaid
+flowchart TD
+  subgraph Agents["Black-box coding agents"]
+    Claude[Claude Code]
+    Codex[Codex]
+    OpenCode[OpenCode]
+    Cline[Cline]
+  end
+
+  subgraph Surfaces["Integration surfaces"]
+    Hooks[Hook adapter]
+    MCP[MCP server]
+    CLI[Python CLI / npm wrapper]
+    REST[FastAPI REST]
+    TS[TypeScript client]
+  end
+
+  subgraph Runtime["Engram runtime"]
+    Facade[MemoryRuntime facade]
+    Storage[StorageService]
+    Recall[RecallService]
+    Lifecycle[LifecycleService]
+    Lesson[LessonService]
+    Replay[ReplayService]
+    Setup[SetupService]
+    Registry[Tool registry]
+  end
+
+  subgraph Store["Local SQLite store"]
+    Events[(events)]
+    Memories[(memories)]
+    FTS[(memories_fts)]
+    Links[(memory_links)]
+    Lessons[(lesson_cards)]
+    Inbox[(memory_inbox)]
+    Audit[(memory_mutations)]
+    Locks[(runtime_locks)]
+  end
+
+  Agents --> Surfaces
+  Surfaces --> Facade
+  Facade --> Storage
+  Facade --> Recall
+  Facade --> Lifecycle
+  Facade --> Lesson
+  Facade --> Replay
+  Facade --> Setup
+  Registry --> CLI
+  Registry --> MCP
+  Storage --> Events
+  Storage --> Memories
+  Storage --> FTS
+  Storage --> Links
+  Lifecycle --> Memories
+  Lifecycle --> Audit
+  Lesson --> Lessons
+  Lesson --> Inbox
+  Recall --> Memories
+  Recall --> FTS
+  Recall --> Links
+  Recall --> Lessons
+  Replay --> Events
+  Facade --> Locks
 ```
 
 ## Memory Subsystems
@@ -25,9 +78,31 @@ observe event
 - Associative graph: typed links that let recall spread beyond vector matches.
 - Sleep: offline consolidation, deduplication, promotion, and contradiction checks.
 
-## 0.2 Governance
+## Write, Manage, Read Loop
 
-Mem 0.2 keeps raw events immutable and treats extracted memories as governed
+```mermaid
+sequenceDiagram
+  participant Agent
+  participant Surface as Hook/MCP/CLI/API
+  participant Runtime as Engram Runtime
+  participant Gate as Evidence Gate
+  participant DB as SQLite Store
+  participant Recall as Recall Compiler
+
+  Agent->>Surface: start / observe / record / finish
+  Surface->>Runtime: normalized engineering event
+  Runtime->>Gate: extract candidate memories
+  Gate->>DB: active, raw, inbox, lesson, audit rows
+  Runtime->>DB: post-commit link inference
+  Agent->>Surface: prepare next goal
+  Surface->>Recall: goal + scope + file/test/symbol tags
+  Recall->>DB: active memories, Lesson Cards, Error Book
+  Recall-->>Agent: bounded working-memory packet
+```
+
+## Governance
+
+Engram keeps raw events immutable and treats extracted memories as governed
 derived state. Every derived memory carries:
 
 - evidence class: user-stated, tool-observed, agent-inferred, test-proven,
@@ -45,7 +120,7 @@ normal activation.
 
 ## Intent-Aware Recall
 
-Mem compiles different packets depending on task intent:
+Engram compiles different packets depending on task intent:
 
 - `skip`: no memories.
 - `working_only`: current work, warnings, decisions, commands, files, tests,
@@ -59,16 +134,16 @@ clients may pass it explicitly.
 
 ## V1 Deliberate Limits
 
-V1 is deterministic. It uses local scoring, lexical extraction, FTS, deterministic
+The local core is deterministic by default. It uses local scoring, lexical extraction, FTS, deterministic
 hash embeddings, graph expansion, and token budgeting. Learned controllers can be
 added after benchmark data exists.
 
-0.2 keeps that limit. It adds governance and lifecycle mechanics, not a learned
-controller and not a source-code index.
+Engram adds governance and lifecycle mechanics, not a learned controller and not
+a source-code index.
 
-## 0.3 Product Layer
+## Product Layer
 
-Mem's product wedge is anti-repeat engineering memory:
+Engram's product wedge is anti-repeat engineering memory:
 
 - Lesson Cards turn failures, rejected approaches, fixes, and proof tests into
   compact warnings that rank above generic memories.
@@ -80,5 +155,61 @@ Mem's product wedge is anti-repeat engineering memory:
   inspectable.
 - Replay export keeps dogfooding data portable without indexing source code.
 
+## Production Runtime
+
+Engram keeps the `MemoryRuntime` facade and delegates implementation to focused
+internal services: runtime API, storage, recall, lifecycle, lessons, setup,
+replay, and utilities. The public API, CLI, MCP tools, and hook behavior remain
+compatible.
+
+Integrity verification covers FTS drift, orphan links, stale inbox rows,
+embedding drift, and missing mutation audit records. `sleep()` consolidation is
+serialized through SQLite runtime locks and runs inside a transaction.
+
 The invariant remains unchanged: files, commands, tests, and symbols are tags
-over experience. Mem does not crawl, parse, embed, or index repository contents.
+over experience. Engram does not crawl, parse, embed, or index repository contents.
+
+## Local Core Runtime
+
+The public `MemoryRuntime` facade delegates to explicit service objects that
+share a `RuntimeContext` containing the database, embedder, workers, and locks.
+This keeps CLI/API/MCP compatibility while making service boundaries inspectable
+and testable.
+
+Engram records embedding provenance on every memory: provider, model, and
+dimension count. The default embedder remains a deterministic lexical sketch.
+Semantic embeddings are opt-in through the `semantic` extra. Recall ignores
+stale stored vectors whose provenance does not match the active embedder and
+falls back to lexical/FTS signals until `engram embeddings rebuild` is run.
+
+## Integrity Runtime
+
+Engram hardens the trust boundary around the memory store. Caller metadata can
+no longer self-promote evidence class, and agent-inferred high-risk memory types
+remain RAW until reviewed. Supersession now requires stronger semantic and
+lexical agreement, caps the number of affected memories per event, and writes an
+event-level mutation row listing affected memory IDs.
+
+Runtime operations that mutate broad memory state use SQLite-backed lock rows in
+addition to local process locks. This is still a local SQLite design, not a
+hosted multi-tenant architecture, but it prevents common CLI/API/MCP races on the
+same database file.
+
+Release proof now includes a strict doctor check, 10k benchmark, Python wheel
+install smoke, npm packed install smoke, TypeScript client build, MCP initialize
+smoke, replay determinism, and hook-loop integration coverage.
+
+## Current Verification
+
+The pass-5 closure is verified locally with:
+
+```bash
+uv run pytest -q
+uv run python scripts/live_score.py
+uv run python scripts/release_gate.py
+```
+
+Latest recorded results: `72 passed`, live score `100 / 124`, and release gate
+passed. Remaining risks are external product risks: npm scope access,
+name/trademark collision checks, and validation with users outside the original
+development loop.

@@ -1,0 +1,282 @@
+from __future__ import annotations
+
+import json
+import re
+from collections import defaultdict
+from pathlib import Path
+from typing import Any
+from datetime import UTC, datetime, timedelta
+from hashlib import sha256
+
+from .common import ENGRAM_BLOCK_END, ENGRAM_BLOCK_START, new_id, now
+from .context import ContextService
+from .db import Database, dumps, loads
+from .embedding import cosine
+from .models import (
+    CommitRequest,
+    EventKind,
+    EvidenceClass,
+    EvalMetric,
+    EvalRun,
+    EvalRunRequest,
+    LinkType,
+    LifecycleState,
+    LessonCard,
+    MemoryCandidate,
+    MemoryFeedbackRecord,
+    MemoryFeedbackRequest,
+    MemoryFeedbackSignal,
+    MemoryIntent,
+    MemoryMutationAction,
+    MemoryMutationRecord,
+    MemoryPolicyMode,
+    MemoryReviewAction,
+    MemoryReviewItem,
+    MemoryReviewUpdateRequest,
+    MemoryRecord,
+    MemoryUpdateRequest,
+    MemoryType,
+    ObserveResponse,
+    ObservedEvent,
+    RecallCandidate,
+    SleepRequest,
+    SleepResponse,
+    SetupPlan,
+    SetupRequest,
+    ThinkRequest,
+    WorkContext,
+    WorkEventKind,
+    WorkEventRequest,
+    WorkEventResponse,
+    WorkFinishRequest,
+    WorkPrepareRequest,
+    WorkStartRequest,
+    WorkStartResponse,
+    Workspace,
+)
+from .project import project_metadata
+
+
+class RecallService(ContextService):
+    def _seed_candidates(self, goal: str, scope: str, intent: MemoryIntent, include_stale: bool = False) -> dict[str, RecallCandidate]:
+        out: dict[str, RecallCandidate] = {}
+        if intent == MemoryIntent.SKIP:
+            return out
+        query_embedding = self.embedding.embed(goal)
+        allowed_types = self._intent_types(intent)
+        type_clause = ""
+        type_params: list[Any] = []
+        if allowed_types is not None:
+            type_params = sorted(allowed_types)
+            type_clause = f" AND type IN ({','.join('?' for _ in type_params)})"
+
+        rows_by_id: dict[str, Any] = {}
+        statuses = ("active", "reinforced", "contradicted", "superseded") if include_stale else ("active", "reinforced")
+        status_clause = ",".join("?" for _ in statuses)
+        for row in self.db.query(
+            f"""
+            SELECT * FROM memories
+            WHERE scope = ? AND status IN ({status_clause}) {type_clause}
+            ORDER BY pinned DESC, utility_score DESC, importance DESC, use_count DESC, updated_at DESC
+            LIMIT 400
+            """,
+            tuple([scope, *statuses, *type_params]),
+        ):
+            rows_by_id[row["id"]] = row
+
+        fts_ids: set[str] = set()
+        fts_query = " OR ".join(self._query_terms(goal)[:8])
+        if fts_query:
+            try:
+                fts_type_clause = type_clause.replace("type", "m.type") if type_clause else ""
+                rows = self.db.query(
+                    f"""
+                    SELECT m.* FROM memories_fts f
+                    JOIN memories m ON m.id = f.memory_id
+                    WHERE memories_fts MATCH ? AND m.scope = ? AND m.status IN ({status_clause})
+                      {fts_type_clause}
+                    ORDER BY m.pinned DESC, m.utility_score DESC, m.importance DESC, m.updated_at DESC
+                    LIMIT 80
+                    """,
+                    tuple([fts_query, scope, *statuses, *type_params]),
+                )
+                for row in rows:
+                    rows_by_id[row["id"]] = row
+                    fts_ids.add(row["id"])
+            except Exception as exc:
+                self._record_diagnostic("fts_query_failed", str(exc), {"scope": scope, "query": fts_query})
+
+        for row in rows_by_id.values():
+            memory = self._memory_from_row(row)
+            embedding_score = cosine(query_embedding, json.loads(row["embedding_json"])) if self._row_embedding_matches_active(row) else 0.0
+            lexical_score = self._lexical_score(goal, memory.content)
+            type_boost = self._type_boost(memory.type)
+            pinned_boost = 0.08 if memory.pinned else 0
+            reinforced_boost = min(memory.reinforced_count, 5) * 0.015
+            utility_boost = max(-0.12, min(0.16, memory.utility_score * 0.16))
+            evidence_boost = self._evidence_boost(memory.evidence_class)
+            fts_boost = 0.12 if memory.id in fts_ids else 0
+            score = (
+                (embedding_score * 0.36)
+                + (lexical_score * 0.3)
+                + (memory.importance * 0.13)
+                + (memory.confidence * 0.06)
+                + type_boost
+                + pinned_boost
+                + reinforced_boost
+                + utility_boost
+                + evidence_boost
+                + fts_boost
+            )
+            reasons = []
+            if embedding_score > 0.2:
+                reasons.append(f"embedding:{embedding_score:.2f}")
+            if lexical_score > 0:
+                reasons.append(f"lexical:{lexical_score:.2f}")
+            if memory.id in fts_ids:
+                reasons.append("fts")
+            if memory.importance >= 0.75:
+                reasons.append("important")
+            if memory.pinned:
+                reasons.append("pinned")
+            if memory.status == LifecycleState.REINFORCED.value:
+                reasons.append("reinforced")
+            if memory.utility_score != 0:
+                reasons.append(f"utility:{memory.utility_score:.2f}")
+            if type_boost:
+                reasons.append(f"type:{memory.type.value}")
+            has_direct_signal = (
+                lexical_score > 0
+                or memory.id in fts_ids
+                or memory.pinned
+                or memory.utility_score > 0
+                or embedding_score > 0.2
+                or memory.importance >= 0.75
+                or memory.type in {
+                    MemoryType.WARNING,
+                    MemoryType.USER_CORRECTION,
+                    MemoryType.REJECTED_APPROACH,
+                    MemoryType.ERROR,
+                }
+            )
+            if score > 0.18 and has_direct_signal:
+                out[memory.id] = RecallCandidate(memory=memory, score=round(score, 4), reasons=reasons or ["weak_seed"])
+        return out
+
+
+    def _expand_graph(self, seeds: dict[str, RecallCandidate], scope: str) -> dict[str, RecallCandidate]:
+        out = dict(seeds)
+        frontier = list(seeds.values())[:30]
+        for candidate in frontier:
+            rows = self.db.query(
+                """
+                SELECT
+                  l.id AS link_id,
+                  l.source_id AS link_source_id,
+                  l.target_id AS link_target_id,
+                  l.type AS link_type,
+                  l.weight AS link_weight,
+                  l.metadata_json AS link_metadata_json,
+                  l.created_at AS link_created_at,
+                  m.*
+                FROM memory_links l
+                JOIN memories m ON m.id = CASE WHEN l.source_id = ? THEN l.target_id ELSE l.source_id END
+                WHERE (l.source_id = ? OR l.target_id = ?) AND m.scope = ? AND m.status IN ('active', 'reinforced')
+                """,
+                (candidate.memory.id, candidate.memory.id, candidate.memory.id, scope),
+            )
+            for row in rows:
+                memory = self._memory_from_row(row)
+                link_type = row["link_type"]
+                boost = float(row["link_weight"]) * self._link_boost(link_type)
+                score = round(candidate.score * 0.55 + boost, 4)
+                if memory.id not in out or out[memory.id].score < score:
+                    out[memory.id] = RecallCandidate(memory=memory, score=score, reasons=[f"graph:{link_type}", f"from:{candidate.memory.id}"])
+        return out
+
+
+    def _compile_workspace(self, request: ThinkRequest, candidates: list[RecallCandidate], intent: MemoryIntent) -> tuple[str, list[RecallCandidate]]:
+        sections = [f"# Goal\n{request.goal}"]
+        project = project_metadata()
+        sections.append(f"# Project\nscope={request.scope}\nname={project['project_name']}\nroot={project['project_root']}")
+        sections.append(f"# Memory Intent\n{intent.value}")
+        if request.task_state:
+            sections.append(f"# Task State\n{json.dumps(request.task_state, sort_keys=True)}")
+        selected: list[RecallCandidate] = []
+        budget = request.budget_tokens
+        used = self._estimate_tokens("\n\n".join(sections))
+        lesson_lines = []
+        lesson_header_tokens = self._estimate_tokens("# Lessons\n") if self._select_lessons(request.scope, request.goal, request.task_state, limit=1) else 0
+        if lesson_header_tokens:
+            used += lesson_header_tokens
+        for lesson in self._select_lessons(request.scope, request.goal, request.task_state, limit=6):
+            line = f"- [lesson id={lesson.id} hits={lesson.hit_count}] {lesson.warning or lesson.failure}"
+            if lesson.fix:
+                line += f" Fix: {lesson.fix}"
+            line_tokens = self._estimate_tokens(line)
+            if used + line_tokens > budget:
+                continue
+            lesson_lines.append(line)
+            used += line_tokens
+            self._mark_lesson_used(lesson.id)
+        if lesson_lines:
+            sections.append("# Lessons\n" + "\n".join(lesson_lines))
+        grouped: dict[str, list[RecallCandidate]] = defaultdict(list)
+        for candidate in candidates:
+            grouped[candidate.memory.type.value].append(candidate)
+        order = [
+            MemoryType.WARNING.value,
+            MemoryType.USER_CORRECTION.value,
+            MemoryType.REJECTED_APPROACH.value,
+            MemoryType.OPEN_LOOP.value,
+            MemoryType.DECISION.value,
+            MemoryType.FIX.value,
+            MemoryType.TEST.value,
+            MemoryType.COMMAND.value,
+            MemoryType.PREFERENCE.value,
+            MemoryType.FACT.value,
+            MemoryType.SKILL.value,
+            MemoryType.ERROR.value,
+            MemoryType.FILE.value,
+            MemoryType.ENTITY.value,
+            MemoryType.EPISODE.value,
+        ]
+        memory_lines = []
+        memory_header_charged = False
+        for memory_type in order:
+            for candidate in grouped.get(memory_type, [])[:8]:
+                line = (
+                    f"- [{candidate.memory.type.value} evidence={candidate.memory.evidence_class.value} "
+                    f"state={candidate.memory.status} score={candidate.score:.2f} id={candidate.memory.id}] "
+                    f"{candidate.memory.content}"
+                )
+                line_tokens = self._estimate_tokens(line)
+                if not memory_header_charged:
+                    line_tokens += self._estimate_tokens("# Active Memories\n")
+                if used + line_tokens > budget:
+                    continue
+                memory_lines.append(line)
+                selected.append(candidate)
+                used += line_tokens
+                memory_header_charged = True
+        if memory_lines:
+            sections.append("# Active Memories\n" + "\n".join(memory_lines))
+        instruction = "# Instruction\nUse active memories only when relevant. Treat warnings, user corrections, rejected approaches, and prior failures as pre-action safety signals. If memories conflict, prefer superseding decisions and explicit contradictions over older episodes."
+        if used + self._estimate_tokens(instruction) <= budget:
+            sections.append(instruction)
+        return "\n\n".join(sections), selected
+
+
+    def _with_project_metadata(self, metadata: dict[str, Any]) -> dict[str, Any]:
+        if metadata.get("project"):
+            return metadata
+        return {**metadata, "project": project_metadata()}
+
+
+    def _mark_used(self, memory_ids: list[str]) -> None:
+        timestamp = now()
+        for memory_id in memory_ids:
+            self.db.execute(
+                "UPDATE memories SET last_used_at = ?, use_count = use_count + 1 WHERE id = ?",
+                (timestamp, memory_id),
+            )

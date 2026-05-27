@@ -98,6 +98,13 @@ class MemoryPolicyMode(StrEnum):
     ENFORCE = "enforce"
 
 
+class MemoryFeedbackSignal(StrEnum):
+    HELPFUL = "helpful"
+    USED = "used"
+    IGNORED = "ignored"
+    HARMFUL = "harmful"
+
+
 class MemoryMutationAction(StrEnum):
     PIN = "pin"
     UNPIN = "unpin"
@@ -135,6 +142,11 @@ class MemoryRecord(BaseModel):
     source_memory_ids: list[str] = Field(default_factory=list)
     superseded_by: str | None = None
     reinforced_count: int = 0
+    utility_score: float = 0.0
+    last_feedback_at: str | None = None
+    embedding_provider: str = "hash"
+    embedding_model: str = "blake2b-bow"
+    embedding_dimensions: int = 64
 
 
 class MemoryCandidate(BaseModel):
@@ -228,6 +240,7 @@ class WorkEventResponse(BaseModel):
 class WorkPrepareRequest(BaseModel):
     goal: str = Field(min_length=1)
     scope: str = "global"
+    session_id: str | None = None
     files: list[str] = Field(default_factory=list)
     symbols: list[str] = Field(default_factory=list)
     budget_tokens: int = Field(default=1200, ge=100, le=8000)
@@ -255,6 +268,31 @@ class MemoryUpdateRequest(BaseModel):
     actor: str = "user"
     reason: str = ""
     target_memory_id: str | None = None
+
+
+class MemoryFeedbackRequest(BaseModel):
+    memory_id: str
+    signal: MemoryFeedbackSignal
+    scope: str = "global"
+    actor: str = "agent"
+    reason: str = ""
+    session_id: str | None = None
+    workspace_id: str | None = None
+    trace_id: str | None = None
+
+
+class MemoryFeedbackRecord(BaseModel):
+    id: str
+    scope: str
+    memory_id: str
+    session_id: str | None = None
+    workspace_id: str | None = None
+    trace_id: str | None = None
+    signal: MemoryFeedbackSignal
+    actor: str
+    reason: str
+    delta: float
+    created_at: str
 
 
 class MemoryMutationRecord(BaseModel):
@@ -331,10 +369,25 @@ class EvalRun(BaseModel):
     created_at: str
 
 
+class BenchmarkRunRequest(BaseModel):
+    scope: str = "bench"
+    size: int = Field(default=10_000, ge=1, le=100_000)
+
+
+class BenchmarkRun(BaseModel):
+    scope: str
+    size: int
+    ingest_seconds: float
+    think_seconds: float
+    selected: int
+    packet_chars: int
+
+
 class SetupRequest(BaseModel):
     agent: str = "all"
     dry_run: bool = True
     policy_mode: MemoryPolicyMode = MemoryPolicyMode.ASSIST
+    target_dir: str | None = None
 
 
 class SetupPlan(BaseModel):

@@ -1,6 +1,6 @@
 {
-  "name": "agent-engram",
-  "version": "0.3.2",
+  "name": "@proofofwork/engram",
+  "version": "0.8.0",
   "description": "Local anti-repeat brain for coding agents.",
   "type": "module",
   "bin": {
@@ -8,8 +8,14 @@
     "engram-mcp": "bin/engram-mcp.js",
     "engram-hook": "bin/engram-hook.js"
   },
+  "scripts": {
+    "prepack": "node scripts/sync-runtime.mjs prepare",
+    "postpack": "node scripts/sync-runtime.mjs clean"
+  },
   "files": [
-    "bin"
+    "bin",
+    "scripts",
+    ".engram-runtime"
   ],
   "license": "UNLICENSED"
 }

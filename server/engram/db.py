@@ -2,8 +2,12 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import threading
+from contextlib import contextmanager
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
+from uuid import uuid4
 
 
 SCHEMA = """
@@ -31,6 +35,9 @@ CREATE TABLE IF NOT EXISTS memories (
   status TEXT NOT NULL,
   metadata_json TEXT NOT NULL,
   embedding_json TEXT NOT NULL,
+  embedding_provider TEXT NOT NULL DEFAULT 'hash',
+  embedding_model TEXT NOT NULL DEFAULT 'blake2b-bow',
+  embedding_dimensions INTEGER NOT NULL DEFAULT 64,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL,
   last_used_at TEXT,
@@ -41,6 +48,8 @@ CREATE TABLE IF NOT EXISTS memories (
   source_memory_ids_json TEXT NOT NULL DEFAULT '[]',
   superseded_by TEXT,
   reinforced_count INTEGER NOT NULL DEFAULT 0,
+  utility_score REAL NOT NULL DEFAULT 0,
+  last_feedback_at TEXT,
   FOREIGN KEY(source_event_id) REFERENCES events(id)
 );
 
@@ -91,6 +100,8 @@ CREATE TABLE IF NOT EXISTS work_sessions (
   goal TEXT NOT NULL,
   agent TEXT NOT NULL,
   status TEXT NOT NULL,
+  last_workspace_id TEXT,
+  last_trace_id TEXT,
   metadata_json TEXT NOT NULL,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
@@ -169,6 +180,24 @@ CREATE TABLE IF NOT EXISTS memory_inbox (
   FOREIGN KEY(memory_id) REFERENCES memories(id)
 );
 
+CREATE TABLE IF NOT EXISTS memory_feedback (
+  id TEXT PRIMARY KEY,
+  scope TEXT NOT NULL,
+  memory_id TEXT NOT NULL,
+  session_id TEXT,
+  workspace_id TEXT,
+  trace_id TEXT,
+  signal TEXT NOT NULL,
+  actor TEXT NOT NULL,
+  reason TEXT NOT NULL,
+  delta REAL NOT NULL,
+  created_at TEXT NOT NULL,
+  FOREIGN KEY(memory_id) REFERENCES memories(id),
+  FOREIGN KEY(session_id) REFERENCES work_sessions(id),
+  FOREIGN KEY(workspace_id) REFERENCES workspaces(id),
+  FOREIGN KEY(trace_id) REFERENCES recall_traces(id)
+);
+
 CREATE TABLE IF NOT EXISTS eval_runs (
   id TEXT PRIMARY KEY,
   scope TEXT NOT NULL,
@@ -187,10 +216,18 @@ CREATE TABLE IF NOT EXISTS setup_checks (
   created_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS runtime_locks (
+  name TEXT PRIMARY KEY,
+  owner TEXT NOT NULL,
+  expires_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
 CREATE INDEX IF NOT EXISTS idx_events_scope_created ON events(scope, created_at);
 CREATE INDEX IF NOT EXISTS idx_memories_scope_type ON memories(scope, type, status);
 CREATE INDEX IF NOT EXISTS idx_memories_scope_hash ON memories(scope, type, content_hash);
 CREATE INDEX IF NOT EXISTS idx_memories_status_pinned ON memories(scope, status, pinned);
+CREATE INDEX IF NOT EXISTS idx_memories_recall_priority ON memories(scope, status, pinned, utility_score, importance, use_count, updated_at);
 CREATE INDEX IF NOT EXISTS idx_links_source ON memory_links(source_id, type);
 CREATE INDEX IF NOT EXISTS idx_links_target ON memory_links(target_id, type);
 CREATE INDEX IF NOT EXISTS idx_work_sessions_scope ON work_sessions(scope, status);
@@ -199,18 +236,24 @@ CREATE INDEX IF NOT EXISTS idx_wiki_pages_scope ON wiki_pages(scope, page);
 CREATE INDEX IF NOT EXISTS idx_memory_mutations_memory ON memory_mutations(memory_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_lesson_cards_scope_status ON lesson_cards(scope, status, updated_at);
 CREATE INDEX IF NOT EXISTS idx_memory_inbox_scope_status ON memory_inbox(scope, status, created_at);
+CREATE INDEX IF NOT EXISTS idx_memory_feedback_memory ON memory_feedback(memory_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_memory_feedback_scope ON memory_feedback(scope, signal, created_at);
 CREATE INDEX IF NOT EXISTS idx_eval_runs_scope_created ON eval_runs(scope, created_at);
 """
 
 
 class Database:
-    def __init__(self, path: str | Path = ".mem/mem.sqlite3") -> None:
+    def __init__(self, path: str | Path = ".engram/engram.sqlite3") -> None:
         self.path = Path(path)
         if self.path != Path(":memory:"):
             self.path.parent.mkdir(parents=True, exist_ok=True)
         self.conn = sqlite3.connect(str(self.path), check_same_thread=False)
         self.conn.row_factory = sqlite3.Row
         self.conn.execute("PRAGMA foreign_keys=ON")
+        self.conn.execute("PRAGMA busy_timeout=5000")
+        self._lock = threading.RLock()
+        self._tx_depth = 0
+        self._post_commit_callbacks: list[Callable[[], None]] = []
         self.migrate()
 
     def migrate(self) -> None:
@@ -224,6 +267,18 @@ class Database:
                 "source_memory_ids_json": "TEXT NOT NULL DEFAULT '[]'",
                 "superseded_by": "TEXT",
                 "reinforced_count": "INTEGER NOT NULL DEFAULT 0",
+                "utility_score": "REAL NOT NULL DEFAULT 0",
+                "last_feedback_at": "TEXT",
+                "embedding_provider": "TEXT NOT NULL DEFAULT 'hash'",
+                "embedding_model": "TEXT NOT NULL DEFAULT 'blake2b-bow'",
+                "embedding_dimensions": "INTEGER NOT NULL DEFAULT 64",
+            },
+        )
+        self._ensure_columns(
+            "work_sessions",
+            {
+                "last_workspace_id": "TEXT",
+                "last_trace_id": "TEXT",
             },
         )
         self.conn.commit()
@@ -235,12 +290,82 @@ class Database:
                 self.conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {ddl}")
 
     def execute(self, sql: str, params: tuple[Any, ...] = ()) -> sqlite3.Cursor:
-        cursor = self.conn.execute(sql, params)
-        self.conn.commit()
-        return cursor
+        with self._lock:
+            try:
+                cursor = self.conn.execute(sql, params)
+            except Exception:
+                if self._tx_depth == 0:
+                    self.conn.rollback()
+                raise
+            else:
+                if self._tx_depth == 0:
+                    self.conn.commit()
+                return cursor
 
     def query(self, sql: str, params: tuple[Any, ...] = ()) -> list[sqlite3.Row]:
-        return list(self.conn.execute(sql, params))
+        with self._lock:
+            return list(self.conn.execute(sql, params))
+
+    @contextmanager
+    def transaction(self):
+        with self._lock:
+            outermost = self._tx_depth == 0
+            if outermost:
+                self.conn.execute("BEGIN IMMEDIATE")
+            self._tx_depth += 1
+            try:
+                yield
+            except Exception:
+                self._tx_depth -= 1
+                if outermost:
+                    self.conn.rollback()
+                    self._post_commit_callbacks.clear()
+                raise
+            else:
+                self._tx_depth -= 1
+                if outermost:
+                    self.conn.commit()
+                    callbacks = list(self._post_commit_callbacks)
+                    self._post_commit_callbacks.clear()
+                    for callback in callbacks:
+                        callback()
+
+    def after_commit(self, callback) -> None:
+        with self._lock:
+            if self._tx_depth == 0:
+                callback()
+            else:
+                self._post_commit_callbacks.append(callback)
+
+    @contextmanager
+    def runtime_lock(self, name: str, ttl_seconds: int = 60):
+        owner = uuid4().hex
+        with self._lock:
+            timestamp = datetime.now(UTC)
+            self.conn.execute("DELETE FROM runtime_locks WHERE name = ? AND expires_at < ?", (name, timestamp.isoformat()))
+            try:
+                self.conn.execute(
+                    "INSERT INTO runtime_locks(name, owner, expires_at, updated_at) VALUES (?, ?, ?, ?)",
+                    (
+                        name,
+                        owner,
+                        (timestamp + timedelta(seconds=ttl_seconds)).isoformat(),
+                        timestamp.isoformat(),
+                    ),
+                )
+                if self._tx_depth == 0:
+                    self.conn.commit()
+            except sqlite3.IntegrityError as exc:
+                if self._tx_depth == 0:
+                    self.conn.rollback()
+                raise RuntimeError(f"runtime lock is already held: {name}") from exc
+        try:
+            yield
+        finally:
+            with self._lock:
+                self.conn.execute("DELETE FROM runtime_locks WHERE name = ? AND owner = ?", (name, owner))
+                if self._tx_depth == 0:
+                    self.conn.commit()
 
 
 def dumps(value: Any) -> str:

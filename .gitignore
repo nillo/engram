@@ -10,9 +10,20 @@ __pycache__/
 node_modules/
 dist/
 
-# Mem runtime state
+# Engram runtime state
+.engram/
 .mem/
 
 # ContextRelay local session state and tokens
 .contextrelay/
 
+# Local secrets and credentials
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p8
+*.p12
+*.crt
+*.cer

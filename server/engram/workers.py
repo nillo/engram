@@ -50,11 +50,12 @@ class MemoryExtractionWorker:
                     importance=max(importance, 0.75),
                 )
             )
-        if "decision" in lowered or "decided" in lowered:
+        decision_sentence = self._decision_sentence(content)
+        if decision_sentence:
             candidates.append(
                 MemoryCandidate(
                     type=MemoryType.DECISION,
-                    content=self._sentence_with(content, ["decision", "decided"]) or content,
+                    content=decision_sentence,
                     confidence=0.82,
                     importance=max(importance, 0.8),
                 )
@@ -102,6 +103,32 @@ class MemoryExtractionWorker:
         for sentence in re.split(r"(?<=[.!?])\s+", content):
             lowered = sentence.lower()
             if any(needle in lowered for needle in needles):
+                return sentence.strip()
+        return None
+
+    def _decision_sentence(self, content: str) -> str | None:
+        engineering_verbs = {
+            "adopt",
+            "call",
+            "choose",
+            "configure",
+            "implement",
+            "keep",
+            "persist",
+            "remove",
+            "require",
+            "store",
+            "switch",
+            "use",
+        }
+        for sentence in re.split(r"(?<=[.!?])\s+", content):
+            lowered = sentence.lower()
+            if "decision" in lowered:
+                return sentence.strip()
+            if "decided" not in lowered:
+                continue
+            tokens = re.findall(r"[a-z0-9_]+", lowered)
+            if len(tokens) >= 4 and any(token in engineering_verbs for token in tokens):
                 return sentence.strip()
         return None
 
@@ -185,13 +212,21 @@ class LinkInferenceWorker:
         target_l = target.lower()
         if source_l == target_l:
             return LinkType.SAME_ENTITY
-        if any(word in source_l for word in ["instead", "update", "now", "changed"]) and self._overlap(source_l, target_l):
+        overlap = self._overlap(source_l, target_l)
+        if self._has_update_intent(source_l) and overlap >= 3:
             return LinkType.UPDATES
-        if any(word in source_l for word in ["not", "wrong", "contradict", "no longer"]) and self._overlap(source_l, target_l):
+        if any(word in source_l for word in ["not", "wrong", "contradict", "no longer"]) and overlap >= 3:
             return LinkType.CONTRADICTS
-        if self._overlap(source_l, target_l) >= 2:
+        if overlap >= 2:
             return LinkType.SIMILAR_TO
         return None
+
+    def _has_update_intent(self, content: str) -> bool:
+        return bool(
+            re.search(r"\b(update|updated|changed|replaced|replace)\b", content)
+            or "instead of" in content
+            or "no longer" in content
+        )
 
     def _overlap(self, left: str, right: str) -> int:
         left_words = {word for word in re.findall(r"[a-z0-9_]+", left) if len(word) > 3}

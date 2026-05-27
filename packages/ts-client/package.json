@@ -1,6 +1,6 @@
 {
-  "name": "@mem/client",
-  "version": "0.3.2",
+  "name": "@proofofwork/engram-client",
+  "version": "0.8.0",
   "type": "module",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
