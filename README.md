@@ -287,6 +287,8 @@ uv run mem-mcp
 
 MCP tools:
 
+- `mem_observe`
+- `mem_think`
 - `mem_start`
 - `mem_prepare`
 - `mem_record`

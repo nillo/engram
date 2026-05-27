@@ -5,6 +5,9 @@ Before non-trivial engineering work, call `mem_start` and `mem_prepare`.
 During work, call `mem_record` for decisions, rejected approaches, failed
 commands, test results, user corrections, and file-specific lessons.
 
+Use `mem_observe` or `mem_record` with kind `note` for uncertain assistant
+inferences; review inbox items before trusting them.
+
 Before finalizing, call `mem_finish` with the outcome, tests run, and remaining
 risk. Periodically call `mem_sleep` to consolidate raw episodes into the Error
 Book and living engineering wiki.

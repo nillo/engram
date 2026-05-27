@@ -22,7 +22,7 @@ from .service import MemoryRuntime
 
 
 def create_app() -> FastAPI:
-    app = FastAPI(title="Mem", version="0.3.0")
+    app = FastAPI(title="Mem", version="0.3.1")
     runtime = MemoryRuntime(os.getenv("MEM_DB_PATH", ".mem/mem.sqlite3"))
 
     @app.get("/health")

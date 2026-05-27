@@ -11,6 +11,9 @@ after work   -> mem_finish(outcome, success, risk)
 periodically -> mem_sleep(scope)
 ```
 
+Use `mem_observe` or `mem_record` with kind `note` for uncertain assistant
+inferences; review inbox items before trusting them.
+
 Use `mem_lessons`, `mem_inbox`, `mem_inspect`, `mem_audit`, and structured
 `mem_error_book` when debugging stale memory or repeated failures.
 

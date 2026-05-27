@@ -33,6 +33,20 @@ def runtime() -> MemoryRuntime:
     return MemoryRuntime(":memory:")
 
 
+def call_mcp(server: McpServer, name: str, arguments: dict[str, object]) -> dict[str, object] | list[object]:
+    response = server.handle(
+        {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {"name": name, "arguments": arguments},
+        }
+    )
+    assert response is not None
+    assert "error" not in response
+    return json.loads(response["result"]["content"][0]["text"])
+
+
 def test_cli_work_record_does_not_shadow_top_level_command(monkeypatch, tmp_path, capsys) -> None:
     db = tmp_path / "mem.sqlite3"
     monkeypatch.setattr(sys, "argv", ["mem", "--db", str(db), "work", "start", "Fix CLI", "--scope", "cli"])
@@ -482,13 +496,77 @@ def test_sleep_updates_wiki_and_error_book() -> None:
     assert any("source-code index" in memory.content for memory in error_book)
 
 
-def test_minimal_mcp_lists_tools() -> None:
+def test_minimal_mcp_lists_tools(monkeypatch, tmp_path) -> None:
+    monkeypatch.setenv("MEM_DB_PATH", str(tmp_path / "mem.sqlite3"))
     server = McpServer()
     response = server.handle({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
 
     assert response is not None
     tool_names = {tool["name"] for tool in response["result"]["tools"]}
-    assert {"mem_start", "mem_prepare", "mem_record", "mem_finish", "mem_lessons", "mem_inbox"}.issubset(tool_names)
+    assert {
+        "mem_observe",
+        "mem_think",
+        "mem_start",
+        "mem_prepare",
+        "mem_record",
+        "mem_finish",
+        "mem_lessons",
+        "mem_inbox",
+    }.issubset(tool_names)
+
+
+def test_mcp_observe_think_and_note_quarantine(monkeypatch, tmp_path) -> None:
+    monkeypatch.setenv("MEM_DB_PATH", str(tmp_path / "mem.sqlite3"))
+    server = McpServer()
+
+    call_mcp(
+        server,
+        "mem_observe",
+        {
+            "scope": "mcp",
+            "kind": "user",
+            "actor": "user",
+            "content": "Decision: MCP clients should call observe for raw conversational facts.",
+        },
+    )
+    thought = call_mcp(
+        server,
+        "mem_think",
+        {"scope": "mcp", "goal": "How should MCP clients store raw conversational facts?", "budget_tokens": 900},
+    )
+    assert "MCP clients should call observe" in thought["context_packet"]
+
+    call_mcp(
+        server,
+        "mem_observe",
+        {
+            "scope": "mcp",
+            "kind": "assistant",
+            "actor": "assistant",
+            "content": "Maybe FragileMcpIdea exists.",
+        },
+    )
+    raw_inbox = call_mcp(server, "mem_inbox", {"scope": "mcp"})
+    assert raw_inbox
+    assert any(item["reason"] == "raw inferred memory requires review" for item in raw_inbox)
+
+    started = call_mcp(server, "mem_start", {"scope": "mcp-note", "goal": "Probe note handling", "agent": "codex"})
+    note = call_mcp(
+        server,
+        "mem_record",
+        {
+            "session_id": started["session_id"],
+            "kind": "note",
+            "content": "Maybe EveryAgent supports Claude-style pre-context hooks automatically.",
+            "files": ["AGENTS.md"],
+        },
+    )
+    assert note["memories"]
+    assert all(memory["status"] == LifecycleState.RAW.value for memory in note["memories"])
+    assert all(memory["evidence_class"] == "agent_inferred" for memory in note["memories"])
+    note_inbox = call_mcp(server, "mem_inbox", {"scope": "mcp-note"})
+    assert len(note_inbox) == len(note["memories"])
+    assert all(item["reason"] == "agent note requires review" for item in note_inbox)
 
 
 def test_hook_prompt_injects_context(monkeypatch, tmp_path, capsys) -> None:

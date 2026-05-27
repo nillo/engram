@@ -13,6 +13,7 @@ from .db import Database, dumps, loads
 from .embedding import HashEmbedding, cosine
 from .models import (
     CommitRequest,
+    EventKind,
     EvidenceClass,
     EvalMetric,
     EvalRun,
@@ -73,15 +74,7 @@ class MemoryRuntime:
         self.link_worker = LinkInferenceWorker()
 
     def observe(self, event: ObservedEvent) -> ObserveResponse:
-        event_id = new_id("evt")
-        created_at = now()
-        self.db.execute(
-            """
-            INSERT INTO events(id, scope, kind, actor, content, metadata_json, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?)
-            """,
-            (event_id, event.scope, event.kind.value, event.actor, event.content, dumps(event.metadata), created_at),
-        )
+        event_id = self._insert_event(event.scope, event.kind, event.actor, event.content, event.metadata)
         sensory = self.sensory_worker.analyze(event.content)
         candidates = self.extraction_worker.extract(event.content, sensory)
         memories = [self._insert_memory(candidate, event.scope, event_id) for candidate in candidates]
@@ -232,23 +225,36 @@ class MemoryRuntime:
     def record_work_event(self, request: WorkEventRequest) -> WorkEventResponse:
         session = self._get_session(request.session_id)
         event_content = self._format_work_event(request)
-        observe = self.observe(
-            ObservedEvent(
-                content=event_content,
-                scope=session["scope"],
-                kind="tool",
-                actor=session["agent"],
-                metadata={
-                    "work_session_id": request.session_id,
-                    "work_kind": request.kind.value,
-                    "files": request.files,
-                    "symbols": request.symbols,
-                    "commands": request.commands,
-                    "tests": request.tests,
-                    **request.metadata,
-                },
+        event_metadata = {
+            "work_session_id": request.session_id,
+            "work_kind": request.kind.value,
+            "files": request.files,
+            "symbols": request.symbols,
+            "commands": request.commands,
+            "tests": request.tests,
+            **request.metadata,
+        }
+        if request.kind == WorkEventKind.NOTE:
+            event_id = self._insert_event(
+                session["scope"],
+                EventKind.ASSISTANT,
+                session["agent"],
+                event_content,
+                event_metadata,
             )
-        )
+            observed_memories: list[MemoryRecord] = []
+        else:
+            observe = self.observe(
+                ObservedEvent(
+                    content=event_content,
+                    scope=session["scope"],
+                    kind=EventKind.TOOL,
+                    actor=session["agent"],
+                    metadata=event_metadata,
+                )
+            )
+            event_id = observe.event_id
+            observed_memories = observe.memories
         work_event_id = new_id("wev")
         self.db.execute(
             """
@@ -261,7 +267,7 @@ class MemoryRuntime:
             (
                 work_event_id,
                 request.session_id,
-                observe.event_id,
+                event_id,
                 request.kind.value,
                 request.content,
                 dumps(request.files),
@@ -280,12 +286,25 @@ class MemoryRuntime:
             request.commands,
             request.tests,
         )
-        memories = [self._insert_memory(candidate, session["scope"], observe.event_id) for candidate in candidates]
+        if request.kind == WorkEventKind.NOTE:
+            memories = [
+                self._insert_memory(
+                    candidate,
+                    session["scope"],
+                    event_id,
+                    forced_evidence=EvidenceClass.AGENT_INFERRED,
+                    forced_status=LifecycleState.RAW,
+                    inbox_reason="agent note requires review",
+                )
+                for candidate in candidates
+            ]
+        else:
+            memories = [self._insert_memory(candidate, session["scope"], event_id) for candidate in candidates]
         self._link_new_memories(memories, session["scope"])
         self._link_engineering_memories(memories)
         self._update_lesson_cards(session["scope"], request.kind, request, memories)
         self.db.execute("UPDATE work_sessions SET updated_at = ? WHERE id = ?", (now(), request.session_id))
-        return WorkEventResponse(work_event_id=work_event_id, event_id=observe.event_id, memories=observe.memories + memories)
+        return WorkEventResponse(work_event_id=work_event_id, event_id=event_id, memories=observed_memories + memories)
 
     def prepare_work(self, request: WorkPrepareRequest) -> WorkContext:
         task_state = {"files": request.files, "symbols": request.symbols, "mode": "engineering_work"}
@@ -622,6 +641,7 @@ Use Engram as the engineering memory layer for this repository.
 - Before non-trivial coding work, call `mem_prepare` with the current goal, repo scope, and known files/symbols.
 - Start durable work with `mem_start` when the task spans meaningful implementation or debugging.
 - During work, call `mem_record` for decisions, rejected approaches, failed commands, test results, user corrections, file references, and remaining open loops.
+- Use `mem_observe` or `mem_record` with kind `note` for uncertain assistant inferences; those memories require inbox review before they are trusted.
 - Before retrying known failure areas, inspect `mem_lessons` and `mem_error_book` with `mode: "structured"`.
 - Before final response, call `mem_finish` with the outcome, tests run, files touched, and remaining risk.
 - Use `mem_inbox`, `mem_inspect`, and `mem_audit` when recalled memory looks stale, weak, or surprising.
@@ -704,10 +724,36 @@ If MCP tools are unavailable, use the CLI fallback: `uv run mem ...`.
             "created_at": row["created_at"],
         }
 
-    def _insert_memory(self, candidate: MemoryCandidate, scope: str, source_event_id: str | None) -> MemoryRecord:
+    def _insert_event(
+        self,
+        scope: str,
+        kind: EventKind,
+        actor: str,
+        content: str,
+        metadata: dict[str, Any],
+    ) -> str:
+        event_id = new_id("evt")
+        self.db.execute(
+            """
+            INSERT INTO events(id, scope, kind, actor, content, metadata_json, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (event_id, scope, kind.value, actor, content, dumps(metadata), now()),
+        )
+        return event_id
+
+    def _insert_memory(
+        self,
+        candidate: MemoryCandidate,
+        scope: str,
+        source_event_id: str | None,
+        forced_evidence: EvidenceClass | None = None,
+        forced_status: LifecycleState | None = None,
+        inbox_reason: str = "raw inferred memory requires review",
+    ) -> MemoryRecord:
         content_hash = self._content_hash(scope, candidate.type, candidate.content)
-        evidence = self._evidence_class(candidate, source_event_id)
-        status = self._admission_state(candidate, evidence)
+        evidence = forced_evidence or self._evidence_class(candidate, source_event_id)
+        status = forced_status or self._admission_state(candidate, evidence)
         pinned = self._should_pin(candidate, evidence)
         source_memory_ids = [str(item) for item in candidate.metadata.get("source_memory_ids", [])]
 
@@ -821,7 +867,7 @@ If MCP tools are unavailable, use the CLI fallback: `uv run mem ...`.
         )
         self._apply_supersession(memory)
         if memory.status == LifecycleState.RAW.value:
-            self._create_inbox_item(memory, "raw inferred memory requires review")
+            self._create_inbox_item(memory, inbox_reason)
         return memory
 
     def _link_new_memories(self, memories: list[MemoryRecord], scope: str) -> None:

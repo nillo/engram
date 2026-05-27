@@ -6,12 +6,15 @@ import sys
 from typing import Any
 
 from .models import (
+    EventKind,
     EvalRunRequest,
     MemoryIntent,
     MemoryReviewAction,
     MemoryReviewUpdateRequest,
+    ObservedEvent,
     SetupRequest,
     SleepRequest,
+    ThinkRequest,
     WorkEventKind,
     WorkEventRequest,
     WorkFinishRequest,
@@ -22,6 +25,36 @@ from .service import MemoryRuntime
 
 
 TOOLS: list[dict[str, Any]] = [
+    {
+        "name": "mem_observe",
+        "description": "Observe raw user, assistant, tool, system, or outcome content through the memory admission gate.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "content": {"type": "string"},
+                "scope": {"type": "string", "default": "global"},
+                "kind": {"type": "string", "enum": [kind.value for kind in EventKind], "default": "user"},
+                "actor": {"type": "string", "default": "user"},
+                "metadata": {"type": "object"},
+            },
+            "required": ["content"],
+        },
+    },
+    {
+        "name": "mem_think",
+        "description": "Recall a compact context packet for a goal without starting an engineering work session.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "goal": {"type": "string"},
+                "scope": {"type": "string", "default": "global"},
+                "budget_tokens": {"type": "integer", "default": 900},
+                "task_state": {"type": "object"},
+                "intent": {"type": "string", "enum": [intent.value for intent in MemoryIntent]},
+            },
+            "required": ["goal"],
+        },
+    },
     {
         "name": "mem_start",
         "description": "Start an engineering work session.",
@@ -192,7 +225,7 @@ class McpServer:
                 {
                     "protocolVersion": "2024-11-05",
                     "capabilities": {"tools": {}},
-                    "serverInfo": {"name": "mem", "version": "0.3.0"},
+                    "serverInfo": {"name": "mem", "version": "0.3.1"},
                 },
             )
         if method == "tools/list":
@@ -204,7 +237,27 @@ class McpServer:
     def _call_tool(self, params: dict[str, Any]) -> dict[str, Any]:
         name = params.get("name")
         args = params.get("arguments") or {}
-        if name == "mem_prepare":
+        if name == "mem_observe":
+            result = self.runtime.observe(
+                ObservedEvent(
+                    content=args["content"],
+                    scope=args.get("scope", "global"),
+                    kind=EventKind(args.get("kind", "user")),
+                    actor=args.get("actor", "user"),
+                    metadata=args.get("metadata") or {},
+                )
+            )
+        elif name == "mem_think":
+            result = self.runtime.think(
+                ThinkRequest(
+                    goal=args["goal"],
+                    scope=args.get("scope", "global"),
+                    budget_tokens=args.get("budget_tokens", 900),
+                    task_state=args.get("task_state") or {},
+                    intent=MemoryIntent(args["intent"]) if args.get("intent") else None,
+                )
+            )
+        elif name == "mem_prepare":
             result = self.runtime.prepare_work(WorkPrepareRequest(**args))
         elif name == "mem_start":
             result = self.runtime.start_work(WorkStartRequest(**args))
