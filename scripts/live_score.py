@@ -1,0 +1,158 @@
+from __future__ import annotations
+
+import json
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+from typing import Any
+
+
+ROOT = Path(__file__).resolve().parents[1]
+SCOPE = "live/score"
+
+
+def main() -> int:
+    command = ["engram"] if shutil.which("engram") else ["uv", "run", "mem"]
+    with tempfile.TemporaryDirectory(prefix="engram-live-score-") as tmp:
+        temp = Path(tmp)
+        db = temp / "score.sqlite3"
+        replay_db = temp / "replay.sqlite3"
+        replay_path = temp / "replay.json"
+
+        def mem(*args: str) -> Any:
+            return run_json([*command, "--db", str(db), *args])
+
+        def replay_mem(*args: str) -> Any:
+            return run_json([*command, "--db", str(replay_db), *args])
+
+        started = mem("work", "start", "Fix streaming recall regression", "--scope", SCOPE, "--agent", "claude-code")
+        session_id = started["session_id"]
+
+        mem(
+            "work",
+            "record",
+            session_id,
+            "test_failed",
+            "Streaming recall failed because activation reused a stale graph edge and repeated a prior SQL alias mistake.",
+            "--file",
+            "server/mem/service.py",
+            "--symbol",
+            "MemoryRuntime._expand_graph",
+            "--command",
+            "uv run pytest -q",
+            "--test",
+            "tests/test_runtime.py",
+        )
+        mem(
+            "work",
+            "record",
+            session_id,
+            "approach_rejected",
+            "Do not fix recall by indexing the whole codebase; Mem should store experience tags only.",
+            "--file",
+            "server/mem/service.py",
+        )
+        mem(
+            "work",
+            "finish",
+            session_id,
+            "Fixed recall by using explicit link_type metadata, preserved no-code-indexing behavior, and verified pytest.",
+            "--file",
+            "server/mem/service.py",
+            "--test",
+            "tests/test_runtime.py",
+        )
+        mem(
+            "observe",
+            "Maybe StreamShadowMemory exists.",
+            "--scope",
+            SCOPE,
+            "--kind",
+            "assistant",
+            "--actor",
+            "assistant",
+        )
+
+        lessons = mem("lessons", "--scope", SCOPE)
+        prepare = mem(
+            "work",
+            "prepare",
+            "Fix streaming recall without repeating SQL alias bug",
+            "--scope",
+            SCOPE,
+            "--file",
+            "server/mem/service.py",
+            "--symbol",
+            "MemoryRuntime._expand_graph",
+            "--budget",
+            "1400",
+        )
+        eval_run = mem("eval", "run", "--scope", SCOPE, "--name", "live-score")
+        inbox = mem("inbox", "--scope", SCOPE)
+        error_book = mem("error-book", "--scope", SCOPE, "--mode", "structured")
+        doctor = mem("doctor")
+        replay = mem("replay", "export", "--scope", SCOPE)
+        replay_path.write_text(json.dumps(replay), encoding="utf-8")
+        replayed = replay_mem("replay", "run", str(replay_path))
+
+        packet = prepare["workspace"]["context_packet"]
+        metrics = {metric["name"]: metric["value"] for metric in eval_run["metrics"]}
+        checks = [
+            ("lesson_created", len(lessons) >= 1, 10),
+            ("lesson_in_prepare_packet", "# Lessons" in packet, 10),
+            ("prior_failure_recalled", "SQL alias" in packet or "alias mistake" in packet, 10),
+            ("rejected_approach_recalled", "Do not fix recall by indexing the whole codebase" in packet, 10),
+            ("source_tags_preserved", "server/mem/service.py" in packet and "MemoryRuntime._expand_graph" in packet, 8),
+            ("structured_error_book_cli", has_structured_error_book(error_book), 12),
+            ("lesson_recall_eval", metrics.get("lesson_recall_rate", 0) >= 1, 10),
+            ("stale_suppression_eval", metrics.get("stale_suppression_rate", 0) >= 1, 8),
+            ("inbox_quarantine", len(inbox) >= 1, 10),
+            ("doctor_counts", doctor.get("lessons", 0) >= 1 and doctor.get("pending_inbox", 0) >= 1, 6),
+            ("replay_works", replayed.get("events_replayed", 0) >= 1, 6),
+        ]
+
+        earned = sum(points for _, passed, points in checks if passed)
+        total = sum(points for _, _, points in checks)
+        result = {
+            "score": round((earned / total) * 100),
+            "earned": earned,
+            "total": total,
+            "checks": [{"name": name, "pass": passed, "points": points} for name, passed, points in checks],
+            "counts": {
+                "lessons": len(lessons),
+                "inbox": len(inbox),
+                "replayed": replayed.get("events_replayed", 0),
+                "error_book": len(error_book),
+            },
+            "metrics": metrics,
+            "packet_preview": packet[:1200],
+        }
+        print(json.dumps(result, indent=2))
+        return 0 if earned == total else 1
+
+
+def has_structured_error_book(entries: list[dict[str, Any]]) -> bool:
+    return any(
+        entry.get("fix")
+        and "Fixed recall" in entry["fix"]
+        and entry.get("proof_test") == "tests/test_runtime.py"
+        for entry in entries
+    )
+
+
+def run_json(command: list[str]) -> Any:
+    completed = subprocess.run(command, cwd=ROOT, text=True, capture_output=True, check=False)
+    if completed.returncode != 0:
+        sys.stderr.write(completed.stderr)
+        sys.stderr.write(completed.stdout)
+        raise SystemExit(completed.returncode)
+    try:
+        return json.loads(completed.stdout)
+    except json.JSONDecodeError as exc:
+        raise RuntimeError(f"command did not return JSON: {' '.join(command)}\n{completed.stdout}") from exc
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -91,6 +91,74 @@ def test_cli_observe_can_submit_assistant_inferred_memory_to_inbox(monkeypatch, 
     assert inbox
 
 
+def test_cli_error_book_returns_flat_and_structured_entries(monkeypatch, tmp_path, capsys) -> None:
+    db = tmp_path / "mem.sqlite3"
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["mem", "--db", str(db), "work", "start", "Fix recall", "--scope", "cli", "--agent", "codex"],
+    )
+    cli_main()
+    started = json.loads(capsys.readouterr().out)
+
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "mem",
+            "--db",
+            str(db),
+            "work",
+            "record",
+            started["session_id"],
+            "test_failed",
+            "Recall failed because lifecycle state was ignored.",
+            "--file",
+            "server/mem/service.py",
+            "--test",
+            "tests/test_runtime.py",
+        ],
+    )
+    cli_main()
+    capsys.readouterr()
+
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "mem",
+            "--db",
+            str(db),
+            "work",
+            "finish",
+            started["session_id"],
+            "Fixed recall by filtering active and reinforced lifecycle states.",
+            "--file",
+            "server/mem/service.py",
+            "--test",
+            "tests/test_runtime.py",
+        ],
+    )
+    cli_main()
+    capsys.readouterr()
+
+    monkeypatch.setattr(sys, "argv", ["mem", "--db", str(db), "error-book", "--scope", "cli"])
+    cli_main()
+    flat = json.loads(capsys.readouterr().out)
+
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["mem", "--db", str(db), "error-book", "--scope", "cli", "--mode", "structured"],
+    )
+    cli_main()
+    structured = json.loads(capsys.readouterr().out)
+
+    assert any("Recall failed" in item["content"] for item in flat)
+    assert any(item["fix"] and "Fixed recall" in item["fix"] for item in structured)
+    assert any(item["proof_test"] == "tests/test_runtime.py" for item in structured)
+
+
 def test_observe_extracts_typed_memories() -> None:
     mem = runtime()
     result = mem.observe(ObservedEvent(scope="demo", content="Remember: I prefer concise engineering plans for Mem decisions."))

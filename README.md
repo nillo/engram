@@ -88,6 +88,8 @@ uv run mem observe "User prefers concise engineering plans" --scope demo
 uv run mem observe "Maybe FragileIdea exists." --scope demo --kind assistant --actor assistant
 uv run mem think "How should I answer this user?" --scope demo
 uv run mem lessons --scope demo
+uv run mem error-book --scope demo
+uv run mem error-book --scope demo --mode structured
 uv run mem inbox --scope demo
 uv run mem eval run --scope demo
 uv run mem setup claude
@@ -98,6 +100,16 @@ uv run mem sleep --scope demo
 `mem observe` defaults to `--kind user --actor user`. Use `--kind assistant`
 or `--kind tool` when recording inferred agent context that should pass through
 the Memory Inbox before it becomes active recall.
+
+## Live Score
+
+```bash
+uv run python scripts/live_score.py
+```
+
+The live score runs a temp-database smoke scenario through `engram` when it is
+linked globally, or `uv run mem` as a fallback. It checks Lesson Cards, Error
+Book, inbox quarantine, eval metrics, doctor counts, and replay.
 
 ## MCP
 

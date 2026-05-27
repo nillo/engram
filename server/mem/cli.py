@@ -60,6 +60,10 @@ def main() -> None:
     audit.add_argument("--scope")
     audit.add_argument("--memory-id")
 
+    error_book = sub.add_parser("error-book")
+    error_book.add_argument("--scope", default="global")
+    error_book.add_argument("--mode", choices=["flat", "structured"], default="flat")
+
     memory = sub.add_parser("memory")
     memory.add_argument("memory_id")
     memory.add_argument("--action", choices=[action.value for action in MemoryMutationAction])
@@ -163,6 +167,9 @@ def main() -> None:
     elif args.command == "audit":
         result = runtime.audit(scope=args.scope, memory_id=args.memory_id)
         print(json.dumps([item.model_dump(mode="json") for item in result], indent=2))
+    elif args.command == "error-book":
+        result = runtime.error_book(scope=args.scope, mode=args.mode)
+        print(json.dumps([item.model_dump(mode="json") if hasattr(item, "model_dump") else item for item in result], indent=2))
     elif args.command == "memory":
         if args.action:
             result = runtime.update_memory(
