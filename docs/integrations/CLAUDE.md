@@ -2,6 +2,10 @@
 
 Before non-trivial engineering work, call `mem_start` and `mem_prepare`.
 
+Policy modes are optional: `off` disables hook activity, `advisory` relies on
+instructions only, `assist` auto-injects/records through hooks when available,
+and `enforce` fails missing hook lifecycle checkpoints.
+
 During work, call `mem_record` for decisions, rejected approaches, failed
 commands, test results, user corrections, and file-specific lessons.
 

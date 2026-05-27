@@ -91,6 +91,13 @@ class MemoryIntent(StrEnum):
     FULL = "full"
 
 
+class MemoryPolicyMode(StrEnum):
+    OFF = "off"
+    ADVISORY = "advisory"
+    ASSIST = "assist"
+    ENFORCE = "enforce"
+
+
 class MemoryMutationAction(StrEnum):
     PIN = "pin"
     UNPIN = "unpin"
@@ -327,11 +334,13 @@ class EvalRun(BaseModel):
 class SetupRequest(BaseModel):
     agent: str = "all"
     dry_run: bool = True
+    policy_mode: MemoryPolicyMode = MemoryPolicyMode.ASSIST
 
 
 class SetupPlan(BaseModel):
     agent: str
     dry_run: bool = True
+    policy_mode: MemoryPolicyMode = MemoryPolicyMode.ASSIST
     commands: list[str] = Field(default_factory=list)
     files: list[str] = Field(default_factory=list)
     target_files: list[str] = Field(default_factory=list)

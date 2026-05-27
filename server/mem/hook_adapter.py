@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from .models import (
+    MemoryPolicyMode,
     SleepRequest,
     WorkEventKind,
     WorkEventRequest,
@@ -19,12 +20,21 @@ from .service import MemoryRuntime
 
 
 class HookAdapter:
-    def __init__(self, db_path: str | Path = ".mem/mem.sqlite3") -> None:
+    def __init__(
+        self,
+        db_path: str | Path = ".mem/mem.sqlite3",
+        policy_mode: MemoryPolicyMode | str = MemoryPolicyMode.ASSIST,
+    ) -> None:
         self.runtime = MemoryRuntime(db_path)
         self.session_file = Path(".mem/hook_sessions.json")
+        self.policy_mode = MemoryPolicyMode(policy_mode)
 
     def run(self, event: str, agent: str, payload: dict[str, Any]) -> int:
+        if self.policy_mode == MemoryPolicyMode.OFF:
+            return 0
         event = event or str(payload.get("hook_event_name") or "")
+        if self.policy_mode == MemoryPolicyMode.ADVISORY:
+            return self._advisory(event)
         scope = self._scope(payload)
         if event in {"UserPromptSubmit", "SessionStart", "TaskStart"}:
             return self._prompt_submit(agent, scope, payload)
@@ -55,6 +65,8 @@ class HookAdapter:
     def _tool_event(self, event: str, agent: str, scope: str, payload: dict[str, Any]) -> int:
         session_id = self._load_session(self._session_key(payload))
         if not session_id:
+            if self.policy_mode == MemoryPolicyMode.ENFORCE:
+                return self._policy_violation("mem_prepare has not run for this agent session")
             start = self.runtime.start_work(WorkStartRequest(goal="Implicit hook session", scope=scope, agent=agent))
             session_id = start.session_id
         tool_name = str(self._first(payload, ["tool_name", "name"]) or "tool")
@@ -81,6 +93,8 @@ class HookAdapter:
     def _stop(self, agent: str, scope: str, payload: dict[str, Any]) -> int:
         session_id = self._load_session(self._session_key(payload))
         if not session_id:
+            if self.policy_mode == MemoryPolicyMode.ENFORCE:
+                return self._policy_violation("mem_finish cannot run because no Engram work session exists")
             return 0
         outcome = self._first(payload, ["response", "final_response", "message", "summary"]) or "Agent turn stopped."
         self.runtime.finish_work(
@@ -92,6 +106,19 @@ class HookAdapter:
             )
         )
         return 0
+
+    def _advisory(self, event: str) -> int:
+        if event in {"UserPromptSubmit", "SessionStart", "TaskStart"}:
+            print(
+                "# Engram Advisory\n"
+                "Use mem_prepare before non-trivial work, mem_record for failures/decisions, "
+                "and mem_finish before the final response."
+            )
+        return 0
+
+    def _policy_violation(self, message: str) -> int:
+        print(f"# Engram Policy Violation\n{message}", file=sys.stderr)
+        return 2
 
     def _scope(self, payload: dict[str, Any]) -> str:
         explicit = os.getenv("MEM_SCOPE")
@@ -194,10 +221,15 @@ def main() -> None:
     parser.add_argument("event", nargs="?", default="")
     parser.add_argument("--agent", default=os.getenv("MEM_AGENT", "generic"))
     parser.add_argument("--db", default=os.getenv("MEM_DB_PATH", ".mem/mem.sqlite3"))
+    parser.add_argument(
+        "--policy",
+        choices=[mode.value for mode in MemoryPolicyMode],
+        default=os.getenv("MEM_POLICY_MODE", MemoryPolicyMode.ASSIST.value),
+    )
     args = parser.parse_args()
     raw = sys.stdin.read().strip()
     payload = json.loads(raw) if raw else {}
-    raise SystemExit(HookAdapter(args.db).run(args.event, args.agent, payload))
+    raise SystemExit(HookAdapter(args.db, args.policy).run(args.event, args.agent, payload))
 
 
 if __name__ == "__main__":

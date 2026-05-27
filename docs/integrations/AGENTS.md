@@ -3,6 +3,10 @@
 For non-trivial coding tasks, call `mem_prepare` before planning or editing.
 Use MCP tools when available; use the CLI fallback only when MCP is unavailable.
 
+Policy modes are optional: `off` disables hook activity, `advisory` relies on
+instructions only, `assist` auto-injects/records through hooks when available,
+and `enforce` fails missing hook lifecycle checkpoints.
+
 Record durable engineering events with `mem_record`: decisions, rejected
 approaches, failed commands, test results, user corrections, file references,
 and remaining open loops.

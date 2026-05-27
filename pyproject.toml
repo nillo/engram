@@ -1,6 +1,6 @@
 [project]
 name = "mem"
-version = "0.3.1"
+version = "0.3.2"
 description = "External cognitive runtime for black-box LLM agents"
 readme = "README.md"
 requires-python = ">=3.12"

@@ -398,6 +398,15 @@ def test_eval_setup_and_replay_surfaces() -> None:
     assert replayed["events_replayed"] >= 1
 
 
+def test_setup_plan_includes_policy_mode_and_hook_commands() -> None:
+    mem = runtime()
+
+    plan = mem.setup_plan(SetupRequest(agent="claude", policy_mode="enforce"))
+
+    assert plan.policy_mode == "enforce"
+    assert any("--policy enforce" in check for check in plan.checks)
+
+
 def test_setup_apply_detects_existing_agent_instruction_files(monkeypatch, tmp_path) -> None:
     monkeypatch.chdir(tmp_path)
     (tmp_path / "AGENTS.md").write_text("# Existing Agent Rules\n\nKeep this line.\n", encoding="utf-8")
@@ -588,6 +597,35 @@ def test_hook_prompt_injects_context(monkeypatch, tmp_path, capsys) -> None:
     output = capsys.readouterr().out
     assert exit_code == 0
     assert "avoid repeating graph recall SQL alias bugs" in output
+
+
+def test_hook_policy_modes(monkeypatch, tmp_path, capsys) -> None:
+    monkeypatch.chdir(tmp_path)
+
+    off = HookAdapter(":memory:", "off")
+    assert off.run("UserPromptSubmit", "claude-code", {"session_id": "s1", "prompt": "Fix tests", "cwd": str(tmp_path)}) == 0
+    assert capsys.readouterr().out == ""
+
+    advisory = HookAdapter(":memory:", "advisory")
+    assert advisory.run("UserPromptSubmit", "claude-code", {"session_id": "s1", "prompt": "Fix tests", "cwd": str(tmp_path)}) == 0
+    assert "Engram Advisory" in capsys.readouterr().out
+
+    enforce = HookAdapter(":memory:", "enforce")
+    exit_code = enforce.run(
+        "PostToolUse",
+        "claude-code",
+        {
+            "session_id": "missing",
+            "cwd": str(tmp_path),
+            "tool_name": "Bash",
+            "tool_input": {"command": "uv run pytest -q"},
+            "tool_response": {"output": "failed", "exit_code": 1},
+        },
+    )
+
+    captured = capsys.readouterr()
+    assert exit_code == 2
+    assert "Policy Violation" in captured.err
 
 
 def test_hook_post_tool_records_failure(monkeypatch, tmp_path, capsys) -> None:

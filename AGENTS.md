@@ -5,6 +5,7 @@
 
 Use Engram as the engineering memory layer for this repository.
 
+- Policy modes are optional: `off` disables hook activity, `advisory` relies on instructions only, `assist` auto-injects/records through hooks when available, and `enforce` fails missing hook lifecycle checkpoints.
 - Before non-trivial coding work, call `mem_prepare` with the current goal, repo scope, and known files/symbols.
 - Start durable work with `mem_start` when the task spans meaningful implementation or debugging.
 - During work, call `mem_record` for decisions, rejected approaches, failed commands, test results, user corrections, file references, and remaining open loops.

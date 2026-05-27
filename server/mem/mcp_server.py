@@ -11,6 +11,7 @@ from .models import (
     MemoryIntent,
     MemoryReviewAction,
     MemoryReviewUpdateRequest,
+    MemoryPolicyMode,
     ObservedEvent,
     SetupRequest,
     SleepRequest,
@@ -205,6 +206,7 @@ TOOLS: list[dict[str, Any]] = [
             "properties": {
                 "agent": {"type": "string", "default": "all"},
                 "dry_run": {"type": "boolean", "default": True},
+                "policy_mode": {"type": "string", "enum": [mode.value for mode in MemoryPolicyMode], "default": "assist"},
             },
         },
     },
@@ -225,7 +227,7 @@ class McpServer:
                 {
                     "protocolVersion": "2024-11-05",
                     "capabilities": {"tools": {}},
-                    "serverInfo": {"name": "mem", "version": "0.3.1"},
+                    "serverInfo": {"name": "mem", "version": "0.3.2"},
                 },
             )
         if method == "tools/list":
@@ -294,7 +296,13 @@ class McpServer:
         elif name == "mem_eval_summary":
             result = self.runtime.run_eval(EvalRunRequest(scope=args.get("scope", "global"), name=args.get("name", "mcp")))
         elif name == "mem_setup":
-            result = self.runtime.setup_plan(SetupRequest(agent=args.get("agent", "all"), dry_run=args.get("dry_run", True)))
+            result = self.runtime.setup_plan(
+                SetupRequest(
+                    agent=args.get("agent", "all"),
+                    dry_run=args.get("dry_run", True),
+                    policy_mode=MemoryPolicyMode(args.get("policy_mode", "assist")),
+                )
+            )
         else:
             raise ValueError(f"unknown tool: {name}")
         return {"content": [{"type": "text", "text": self._json(result)}]}

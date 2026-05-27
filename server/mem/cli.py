@@ -9,6 +9,7 @@ from .models import (
     EvalRunRequest,
     MemoryIntent,
     MemoryMutationAction,
+    MemoryPolicyMode,
     MemoryReviewAction,
     MemoryReviewUpdateRequest,
     MemoryUpdateRequest,
@@ -92,6 +93,7 @@ def main() -> None:
     setup = sub.add_parser("setup")
     setup.add_argument("agent", nargs="?", default="all", choices=["all", "claude", "codex", "opencode", "cline"])
     setup.add_argument("--apply", action="store_true")
+    setup.add_argument("--policy", choices=[mode.value for mode in MemoryPolicyMode], default=MemoryPolicyMode.ASSIST.value)
 
     sub.add_parser("doctor")
 
@@ -205,7 +207,9 @@ def main() -> None:
         result = runtime.run_eval(EvalRunRequest(scope=args.scope, name=args.name))
         print(result.model_dump_json(indent=2))
     elif args.command == "setup":
-        result = runtime.setup_plan(SetupRequest(agent=args.agent, dry_run=not args.apply))
+        result = runtime.setup_plan(
+            SetupRequest(agent=args.agent, dry_run=not args.apply, policy_mode=MemoryPolicyMode(args.policy))
+        )
         print(result.model_dump_json(indent=2))
     elif args.command == "doctor":
         print(json.dumps(runtime.doctor(), indent=2))

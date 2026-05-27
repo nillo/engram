@@ -190,6 +190,19 @@ such as `AGENTS.md`, `CLAUDE.md`, `OPENCODE.md`, or `CLINE.md`. To create a
 specific agent file explicitly, pass that agent name, for example
 `uv run mem setup claude --apply`.
 
+Setup supports optional policy modes:
+
+- `off`: no automatic hook activity.
+- `advisory`: instruction-only reminders.
+- `assist`: default; hooks inject context and record outcomes when available.
+- `enforce`: hooks fail missing lifecycle checkpoints such as tool/stop events
+  without a prepared Engram session.
+
+```bash
+uv run mem setup claude --policy assist --apply
+uv run mem-hook UserPromptSubmit --agent claude-code --policy enforce
+```
+
 Global CLI wrapper:
 
 ```bash
@@ -306,7 +319,7 @@ MCP tools:
 ## Hooks
 
 ```bash
-uv run mem-hook UserPromptSubmit --agent claude-code
+uv run mem-hook UserPromptSubmit --agent claude-code --policy assist
 ```
 
 `mem-hook` reads hook JSON from stdin and normalizes prompt/tool/stop events into

@@ -2,6 +2,10 @@
 
 Use Mem through MCP when available. If MCP is not configured, use the `mem` CLI.
 
+Policy modes are optional: `off` disables hook activity, `advisory` relies on
+instructions only, `assist` auto-injects/records through hooks when available,
+and `enforce` fails missing hook lifecycle checkpoints.
+
 Flow:
 
 ```text

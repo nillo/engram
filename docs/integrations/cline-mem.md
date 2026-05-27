@@ -2,6 +2,10 @@
 
 Use Mem through MCP when available.
 
+Policy modes are optional: `off` disables hook activity, `advisory` relies on
+instructions only, `assist` auto-injects/records through hooks when available,
+and `enforce` fails missing hook lifecycle checkpoints.
+
 Before non-trivial work, call `mem_prepare` for the current goal and repo scope.
 Record failed commands, test results, decisions, rejected approaches, user
 corrections, and file-specific lessons with `mem_record`.

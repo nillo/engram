@@ -25,6 +25,7 @@ from .models import (
     MemoryIntent,
     MemoryMutationAction,
     MemoryMutationRecord,
+    MemoryPolicyMode,
     MemoryReviewAction,
     MemoryReviewItem,
     MemoryReviewUpdateRequest,
@@ -546,8 +547,8 @@ class MemoryRuntime:
         checks = [
             "uv run mem --help",
             "uv run mem-mcp",
-            "uv run mem-hook UserPromptSubmit --agent claude-code",
-            f"uv run mem setup {request.agent}",
+            f"uv run mem-hook UserPromptSubmit --agent claude-code --policy {request.policy_mode.value}",
+            f"uv run mem setup {request.agent} --policy {request.policy_mode.value}",
         ]
         doc_targets = {
             "claude": "CLAUDE.md",
@@ -570,6 +571,7 @@ class MemoryRuntime:
         plan = SetupPlan(
             agent=request.agent,
             dry_run=request.dry_run,
+            policy_mode=request.policy_mode,
             commands=commands,
             files=files,
             target_files=target_files,
@@ -638,6 +640,7 @@ class MemoryRuntime:
 
 Use Engram as the engineering memory layer for this repository.
 
+- Policy modes are optional: `off` disables hook activity, `advisory` relies on instructions only, `assist` auto-injects/records through hooks when available, and `enforce` makes hook checkpoints fail if required memory state is missing.
 - Before non-trivial coding work, call `mem_prepare` with the current goal, repo scope, and known files/symbols.
 - Start durable work with `mem_start` when the task spans meaningful implementation or debugging.
 - During work, call `mem_record` for decisions, rejected approaches, failed commands, test results, user corrections, file references, and remaining open loops.

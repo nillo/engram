@@ -2,19 +2,18 @@
   "hooks": {
     "UserPromptSubmit": [
       {
-        "command": "uv run mem-hook UserPromptSubmit --agent cline"
+        "command": "uv run mem-hook UserPromptSubmit --agent cline --policy assist"
       }
     ],
     "PostToolUse": [
       {
-        "command": "uv run mem-hook PostToolUse --agent cline"
+        "command": "uv run mem-hook PostToolUse --agent cline --policy assist"
       }
     ],
     "Stop": [
       {
-        "command": "uv run mem-hook Stop --agent cline"
+        "command": "uv run mem-hook Stop --agent cline --policy assist"
       }
     ]
   }
 }
-
