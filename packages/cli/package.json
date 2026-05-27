@@ -1,0 +1,15 @@
+{
+  "name": "agent-engram",
+  "version": "0.3.0",
+  "description": "Local anti-repeat brain for coding agents.",
+  "type": "module",
+  "bin": {
+    "engram": "bin/engram.js",
+    "engram-mcp": "bin/engram-mcp.js",
+    "engram-hook": "bin/engram-hook.js"
+  },
+  "files": [
+    "bin"
+  ],
+  "license": "UNLICENSED"
+}

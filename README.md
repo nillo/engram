@@ -1,11 +1,11 @@
-# Mem
+# Engram
 
-Mem is a local-first cognitive memory runtime for black-box LLM agents.
+Engram is a local-first cognitive memory runtime for black-box LLM agents.
 
 It is not a chat-history summarizer. It stores raw experience, extracts typed
 memories, links them into an associative temporal graph, activates relevant
 memory for a task, and compiles a small working context packet for the LLM.
-Mem does not index source code. File paths, symbols, commands, and tests are
+Engram does not index source code. File paths, symbols, commands, and tests are
 memory tags only.
 
 ## 0.2 Brain Layer
@@ -39,6 +39,16 @@ memory tags only.
 ```bash
 uv sync --extra dev
 uv run uvicorn mem.app:app --app-dir server --reload
+```
+
+## Global CLI
+
+```bash
+npm link ./packages/cli
+engram --help
+engram lessons --scope demo
+engram-mcp
+engram-hook UserPromptSubmit --agent claude-code
 ```
 
 ## Core API

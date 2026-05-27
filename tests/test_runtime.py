@@ -1,5 +1,9 @@
 from __future__ import annotations
 
+import json
+import sys
+
+from mem.cli import main as cli_main
 from mem.models import (
     EvalRunRequest,
     LifecycleState,
@@ -27,6 +31,35 @@ from mem.service import MemoryRuntime
 
 def runtime() -> MemoryRuntime:
     return MemoryRuntime(":memory:")
+
+
+def test_cli_work_record_does_not_shadow_top_level_command(monkeypatch, tmp_path, capsys) -> None:
+    db = tmp_path / "mem.sqlite3"
+    monkeypatch.setattr(sys, "argv", ["mem", "--db", str(db), "work", "start", "Fix CLI", "--scope", "cli"])
+    cli_main()
+    started = json.loads(capsys.readouterr().out)
+
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "mem",
+            "--db",
+            str(db),
+            "work",
+            "record",
+            started["session_id"],
+            "test_failed",
+            "CLI record failed because --command shadowed parser dest.",
+            "--command",
+            "uv run pytest -q",
+        ],
+    )
+    cli_main()
+    recorded = json.loads(capsys.readouterr().out)
+
+    assert recorded["memories"]
+    assert any(memory["type"] == "error" for memory in recorded["memories"])
 
 
 def test_observe_extracts_typed_memories() -> None:

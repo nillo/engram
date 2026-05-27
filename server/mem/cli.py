@@ -109,7 +109,7 @@ def main() -> None:
     work_event.add_argument("content")
     work_event.add_argument("--file", action="append", default=[])
     work_event.add_argument("--symbol", action="append", default=[])
-    work_event.add_argument("--command", action="append", default=[])
+    work_event.add_argument("--command", dest="commands", action="append", default=[])
     work_event.add_argument("--test", action="append", default=[])
 
     work_prepare = work_sub.add_parser("prepare")
@@ -213,7 +213,7 @@ def main() -> None:
                 content=args.content,
                 files=args.file,
                 symbols=args.symbol,
-                commands=args.command,
+                commands=args.commands,
                 tests=args.test,
             )
         )
