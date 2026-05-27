@@ -62,6 +62,35 @@ def test_cli_work_record_does_not_shadow_top_level_command(monkeypatch, tmp_path
     assert any(memory["type"] == "error" for memory in recorded["memories"])
 
 
+def test_cli_observe_can_submit_assistant_inferred_memory_to_inbox(monkeypatch, tmp_path, capsys) -> None:
+    db = tmp_path / "mem.sqlite3"
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "mem",
+            "--db",
+            str(db),
+            "observe",
+            "Maybe FragileIdea exists.",
+            "--scope",
+            "cli",
+            "--kind",
+            "assistant",
+            "--actor",
+            "assistant",
+        ],
+    )
+    cli_main()
+    capsys.readouterr()
+
+    monkeypatch.setattr(sys, "argv", ["mem", "--db", str(db), "inbox", "--scope", "cli"])
+    cli_main()
+    inbox = json.loads(capsys.readouterr().out)
+
+    assert inbox
+
+
 def test_observe_extracts_typed_memories() -> None:
     mem = runtime()
     result = mem.observe(ObservedEvent(scope="demo", content="Remember: I prefer concise engineering plans for Mem decisions."))

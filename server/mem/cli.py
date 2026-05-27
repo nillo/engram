@@ -5,6 +5,7 @@ import json
 import sys
 
 from .models import (
+    EventKind,
     EvalRunRequest,
     MemoryIntent,
     MemoryMutationAction,
@@ -34,6 +35,8 @@ def main() -> None:
     observe = sub.add_parser("observe")
     observe.add_argument("content")
     observe.add_argument("--scope", default="global")
+    observe.add_argument("--kind", choices=[kind.value for kind in EventKind], default=EventKind.USER.value)
+    observe.add_argument("--actor", default="user")
 
     think = sub.add_parser("think")
     think.add_argument("goal")
@@ -134,7 +137,9 @@ def main() -> None:
     if args.command == "init":
         print(json.dumps({"db": args.db, "status": "initialized"}, indent=2))
     elif args.command == "observe":
-        result = runtime.observe(ObservedEvent(content=args.content, scope=args.scope))
+        result = runtime.observe(
+            ObservedEvent(content=args.content, scope=args.scope, kind=EventKind(args.kind), actor=args.actor)
+        )
         print(result.model_dump_json(indent=2))
     elif args.command == "think":
         result = runtime.think(
