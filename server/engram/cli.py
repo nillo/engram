@@ -41,7 +41,7 @@ def main() -> None:
         print(f"{label}: {exc}", file=sys.stderr)
         raise SystemExit(1) from exc
     if result is not None:
-        print(render_cli_result(result))
+        print(render_cli_result(result, getattr(args, "output_format", "json")))
     if code:
         raise SystemExit(code)
 

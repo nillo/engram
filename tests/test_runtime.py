@@ -48,7 +48,7 @@ from engram.hook_adapter import HookAdapter
 from engram.mcp_server import McpServer
 from engram.runtime_api import RuntimeApiService
 from engram.service import MemoryRuntime
-from engram.tool_registry import COMMANDS, cli_payload
+from engram.tool_registry import COMMANDS, cli_payload, render_context_stats_table
 
 
 def runtime() -> MemoryRuntime:
@@ -97,7 +97,7 @@ def test_cli_version_flag(monkeypatch, capsys) -> None:
     except SystemExit as exc:
         assert exc.code == 0
 
-    assert "engram 0.10.0" in capsys.readouterr().out
+    assert "engram 0.10.1" in capsys.readouterr().out
 
 
 def test_runtime_is_split_into_focused_services() -> None:
@@ -237,6 +237,89 @@ def test_cli_work_record_does_not_shadow_top_level_command(monkeypatch, tmp_path
 
     assert recorded["memories"]
     assert any(memory["type"] == "error" for memory in recorded["memories"])
+
+
+def test_cli_think_table_format_preserves_default_json(monkeypatch, tmp_path, capsys) -> None:
+    db = tmp_path / "engram.sqlite3"
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["engram", "--db", str(db), "observe", "Decision: CLI tables should show Engram savings.", "--scope", "cli"],
+    )
+    cli_main()
+    capsys.readouterr()
+
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["engram", "--db", str(db), "think", "How should CLI tables work?", "--scope", "cli", "--baseline-tokens", "2000"],
+    )
+    cli_main()
+    default_output = capsys.readouterr().out
+    parsed = json.loads(default_output)
+
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "engram",
+            "--db",
+            str(db),
+            "think",
+            "How should CLI tables work?",
+            "--scope",
+            "cli",
+            "--baseline-tokens",
+            "2000",
+            "--format",
+            "table",
+        ],
+    )
+    cli_main()
+    table_output = capsys.readouterr().out
+
+    assert "CLI tables should show Engram savings" in parsed["context_packet"]
+    assert "Engram Context Savings" in table_output
+    assert "Savings" in table_output
+    assert "measured" in table_output
+    assert "context_stats" not in table_output
+
+
+def test_cli_work_prepare_table_format(monkeypatch, tmp_path, capsys) -> None:
+    db = tmp_path / "engram.sqlite3"
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["engram", "--db", str(db), "observe", "Decision: work prepare table output should stay readable.", "--scope", "cli"],
+    )
+    cli_main()
+    capsys.readouterr()
+
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "engram",
+            "--db",
+            str(db),
+            "work",
+            "prepare",
+            "Check CLI prepare table output",
+            "--scope",
+            "cli",
+            "--baseline-tokens",
+            "2500",
+            "--format",
+            "table",
+        ],
+    )
+    cli_main()
+    output = capsys.readouterr().out
+
+    assert "work prepare table output should stay readable" in output
+    assert "Engram Context Savings" in output
+    assert "Engram Prepare Summary" in output
+    assert "measured" in output
 
 
 def test_cli_observe_can_submit_assistant_inferred_memory_to_inbox(monkeypatch, tmp_path, capsys) -> None:
@@ -381,7 +464,7 @@ def test_cli_payload_preserves_adapter_command() -> None:
         dataset="benchmarks/datasets/smoke/anti_repeat.jsonl",
         system="external",
         adapter_command="python tests/fixtures/anti_repeat_external_adapter.py",
-        version="0.10.0",
+        version="0.10.1",
     )
 
     payload = cli_payload(args)
@@ -550,6 +633,39 @@ def test_think_reports_provider_independent_context_stats() -> None:
     assert workspace.context_stats.savings_confidence == SavingsConfidence.MEASURED
     assert workspace.context_stats.estimated_context_savings_percent is not None
     assert "context_stats" not in workspace.context_packet
+
+
+def test_context_stats_table_reports_measured_estimated_and_hidden_values() -> None:
+    mem = runtime()
+    mem.observe(ObservedEvent(scope="demo", content="Decision: show Engram context savings in a table."))
+
+    measured = mem.think(
+        ThinkRequest(
+            scope="demo",
+            goal="How should Engram show context savings?",
+            baseline_tokens=2_000,
+            provider_profile=ProviderProfile.CODEX,
+        )
+    )
+    estimated = mem.think(
+        ThinkRequest(
+            scope="demo",
+            goal="How should Engram show context savings?",
+            baseline_text="Prior session context. " * 200,
+            provider_profile=ProviderProfile.CLAUDE,
+        )
+    )
+
+    measured_table = render_context_stats_table(measured.context_stats)
+    estimated_table = render_context_stats_table(estimated.context_stats)
+    hidden_table = render_context_stats_table(None)
+
+    assert "Engram Context Savings" in measured_table
+    assert "Packet tokens" in measured_table
+    assert "Savings" in measured_table
+    assert "measured" in measured_table
+    assert "estimated" in estimated_table
+    assert "context stats hidden" in hidden_table
 
 
 def test_think_marks_savings_unavailable_without_observed_baseline() -> None:
@@ -1160,9 +1276,14 @@ def test_hook_prompt_injects_context(monkeypatch, tmp_path, capsys) -> None:
         {"session_id": "s1", "prompt": "Refactor graph recall SQL", "cwd": str(tmp_path)},
     )
 
-    output = capsys.readouterr().out
+    captured = capsys.readouterr()
+    output = captured.out
     assert exit_code == 0
     assert "avoid repeating graph recall SQL alias bugs" in output
+    assert "Engram Context Savings" not in output
+    assert "Engram Context Savings" in captured.err
+    assert "Packet tokens" in captured.err
+    assert "unavailable" in captured.err
 
 
 def test_hook_policy_modes(monkeypatch, tmp_path, capsys) -> None:

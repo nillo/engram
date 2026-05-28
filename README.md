@@ -283,6 +283,16 @@ engram work prepare "Fix recall regression" \
   --baseline-text "$(cat /tmp/session-history.txt)"
 ```
 
+For human-readable savings output in the terminal, add `--format table` to
+`engram think` or `engram work prepare`:
+
+```bash
+engram work prepare "Fix recall regression" \
+  --provider-profile codex \
+  --baseline-tokens 9000 \
+  --format table
+```
+
 If no baseline exists, Engram still reports packet size but does not claim
 percentage savings:
 
@@ -783,7 +793,9 @@ uv run engram-hook UserPromptSubmit --agent claude-code --policy assist
 
 `engram-hook` reads hook JSON from stdin and normalizes prompt/tool/stop events into
 Engram work sessions. See `docs/integrations/` for Claude Code, Cline,
-OpenCode, and Codex examples.
+OpenCode, and Codex examples. Prompt hooks print only the prepared context
+packet to stdout for injection; context savings are printed as a compact table
+on stderr.
 
 ## Live Score
 

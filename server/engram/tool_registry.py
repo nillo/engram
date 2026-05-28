@@ -13,6 +13,7 @@ from .models import (
     BenchmarkCompareRequest,
     BenchmarkLongMemEvalRequest,
     BenchmarkRunRequest,
+    ContextStats,
     EventKind,
     EvalRunRequest,
     FragilityRequest,
@@ -32,11 +33,13 @@ from .models import (
     SetupRequest,
     SleepRequest,
     ThinkRequest,
+    WorkContext,
     WorkEventKind,
     WorkEventRequest,
     WorkFinishRequest,
     WorkPrepareRequest,
     WorkStartRequest,
+    Workspace,
 )
 
 
@@ -139,6 +142,72 @@ def _json(value: Any) -> str:
     return json.dumps(value, indent=2)
 
 
+def _format_stat_value(value: Any) -> str:
+    if value is None:
+        return "unavailable"
+    if hasattr(value, "value"):
+        return str(value.value)
+    if isinstance(value, float):
+        return f"{value:.2f}"
+    return str(value)
+
+
+def render_context_stats_table(stats: ContextStats | None) -> str:
+    if stats is None:
+        rows = [("Status", "context stats hidden")]
+    else:
+        savings = (
+            f"{stats.estimated_context_savings_percent:.2f}%"
+            if stats.estimated_context_savings_percent is not None
+            else "unavailable"
+        )
+        rows = [
+            ("Packet tokens", stats.packet_tokens_estimated),
+            ("Baseline tokens", stats.baseline_tokens_estimated),
+            ("Savings", savings),
+            ("Confidence", stats.savings_confidence),
+            ("Budget", stats.budget_tokens),
+            ("Selected memories", stats.selected_memory_count),
+            ("Dropped candidates", stats.dropped_low_roi_count),
+            ("Estimation source", stats.token_estimation_source),
+            ("Provider profile", stats.provider_profile),
+        ]
+    label_width = max(len(label) for label, _ in rows)
+    value_width = max(len(_format_stat_value(value)) for _, value in rows)
+    separator = f"{'-' * label_width}  {'-' * value_width}"
+    lines = ["Engram Context Savings", separator]
+    lines.extend(f"{label.ljust(label_width)}  {_format_stat_value(value)}" for label, value in rows)
+    return "\n".join(lines)
+
+
+def _render_workspace_table(workspace: Workspace) -> str:
+    sections = [workspace.context_packet, render_context_stats_table(workspace.context_stats)]
+    return "\n\n".join(section for section in sections if section)
+
+
+def _render_work_context_table(context: WorkContext) -> str:
+    sections = [
+        _render_workspace_table(context.workspace),
+        "\n".join(
+            [
+                "Engram Prepare Summary",
+                "----------------------",
+                f"Warnings           {len(context.warnings)}",
+                f"Error book entries {len(context.error_book)}",
+            ]
+        )
+    ]
+    return "\n\n".join(sections)
+
+
+def _table(value: Any) -> str:
+    if isinstance(value, WorkContext):
+        return _render_work_context_table(value)
+    if isinstance(value, Workspace):
+        return _render_workspace_table(value)
+    return _json(value)
+
+
 def _with_scope(payload: dict[str, Any], default_scope: str) -> dict[str, Any]:
     return payload | {"scope": payload.get("scope") or default_scope}
 
@@ -214,6 +283,7 @@ COMMANDS: tuple[CommandSpec, ...] = (
             CliArg(("--baseline-text",)),
             CliArg(("--baseline-tokens",), {"type": int}),
             CliArg(("--hide-context-stats",), {"action": "store_false", "dest": "show_context_stats", "default": True}),
+            CliArg(("--format",), {"dest": "output_format", "choices": ["json", "table"], "default": "json"}),
         ),
     ),
     CommandSpec(
@@ -503,6 +573,7 @@ COMMANDS: tuple[CommandSpec, ...] = (
             CliArg(("--baseline-text",)),
             CliArg(("--baseline-tokens",), {"type": int}),
             CliArg(("--hide-context-stats",), {"action": "store_false", "dest": "show_context_stats", "default": True}),
+            CliArg(("--format",), {"dest": "output_format", "choices": ["json", "table"], "default": "json"}),
         ),
     ),
     CommandSpec(
@@ -613,6 +684,7 @@ def cli_payload(args: argparse.Namespace) -> dict[str, Any]:
         "db",
         "strict",
         "version",
+        "output_format",
     }
     return {key: value for key, value in vars(args).items() if key not in skip and value is not None}
 
@@ -653,5 +725,7 @@ def run_cli_handler(runtime: Any, args: argparse.Namespace, default_scope: str, 
     return _dispatch(runtime, spec, payload, default_scope), 0
 
 
-def render_cli_result(value: Any) -> str:
+def render_cli_result(value: Any, output_format: str = "json") -> str:
+    if output_format == "table":
+        return _table(value)
     return _json(value)

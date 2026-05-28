@@ -22,6 +22,7 @@ from .models import (
 )
 from .project import project_context
 from .service import MemoryRuntime
+from .tool_registry import render_context_stats_table
 from .version import __version__
 
 
@@ -70,17 +71,7 @@ class HookAdapter:
         if self.emit_context:
             print(context.workspace.context_packet)
             if context.workspace.context_stats:
-                stats = context.workspace.context_stats
-                savings = (
-                    f", savings={stats.estimated_context_savings_percent:.2f}%"
-                    if stats.estimated_context_savings_percent is not None
-                    else ", savings=unavailable"
-                )
-                print(
-                    f"Engram context stats: ~{stats.packet_tokens_estimated} tokens "
-                    f"({stats.token_estimation_source.value}, {stats.savings_confidence.value}{savings})",
-                    file=sys.stderr,
-                )
+                print(render_context_stats_table(context.workspace.context_stats), file=sys.stderr)
             if context.warnings:
                 print("\n# Engram Warnings")
                 for warning in context.warnings[:6]:
