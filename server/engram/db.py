@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import threading
+import time
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -165,7 +166,27 @@ CREATE TABLE IF NOT EXISTS lesson_cards (
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL,
   last_used_at TEXT,
+  utility_score REAL NOT NULL DEFAULT 0,
+  last_feedback_at TEXT,
   UNIQUE(scope, failure)
+);
+
+CREATE TABLE IF NOT EXISTS lesson_feedback (
+  id TEXT PRIMARY KEY,
+  scope TEXT NOT NULL,
+  lesson_id TEXT NOT NULL,
+  session_id TEXT,
+  workspace_id TEXT,
+  trace_id TEXT,
+  signal TEXT NOT NULL,
+  actor TEXT NOT NULL,
+  reason TEXT NOT NULL,
+  delta REAL NOT NULL,
+  created_at TEXT NOT NULL,
+  FOREIGN KEY(lesson_id) REFERENCES lesson_cards(id),
+  FOREIGN KEY(session_id) REFERENCES work_sessions(id),
+  FOREIGN KEY(workspace_id) REFERENCES workspaces(id),
+  FOREIGN KEY(trace_id) REFERENCES recall_traces(id)
 );
 
 CREATE TABLE IF NOT EXISTS memory_inbox (
@@ -223,11 +244,19 @@ CREATE TABLE IF NOT EXISTS runtime_locks (
   updated_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS hook_sessions (
+  session_key TEXT PRIMARY KEY,
+  session_id TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  FOREIGN KEY(session_id) REFERENCES work_sessions(id)
+);
+
 CREATE INDEX IF NOT EXISTS idx_events_scope_created ON events(scope, created_at);
 CREATE INDEX IF NOT EXISTS idx_memories_scope_type ON memories(scope, type, status);
 CREATE INDEX IF NOT EXISTS idx_memories_scope_hash ON memories(scope, type, content_hash);
 CREATE INDEX IF NOT EXISTS idx_memories_status_pinned ON memories(scope, status, pinned);
 CREATE INDEX IF NOT EXISTS idx_memories_recall_priority ON memories(scope, status, pinned, utility_score, importance, use_count, updated_at);
+CREATE INDEX IF NOT EXISTS idx_memories_supersession_scan ON memories(scope, status, type, created_at);
 CREATE INDEX IF NOT EXISTS idx_links_source ON memory_links(source_id, type);
 CREATE INDEX IF NOT EXISTS idx_links_target ON memory_links(target_id, type);
 CREATE INDEX IF NOT EXISTS idx_work_sessions_scope ON work_sessions(scope, status);
@@ -238,7 +267,10 @@ CREATE INDEX IF NOT EXISTS idx_lesson_cards_scope_status ON lesson_cards(scope, 
 CREATE INDEX IF NOT EXISTS idx_memory_inbox_scope_status ON memory_inbox(scope, status, created_at);
 CREATE INDEX IF NOT EXISTS idx_memory_feedback_memory ON memory_feedback(memory_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_memory_feedback_scope ON memory_feedback(scope, signal, created_at);
+CREATE INDEX IF NOT EXISTS idx_lesson_feedback_lesson ON lesson_feedback(lesson_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_lesson_feedback_scope ON lesson_feedback(scope, signal, created_at);
 CREATE INDEX IF NOT EXISTS idx_eval_runs_scope_created ON eval_runs(scope, created_at);
+CREATE INDEX IF NOT EXISTS idx_hook_sessions_session ON hook_sessions(session_id);
 """
 
 
@@ -250,7 +282,7 @@ class Database:
         self.conn = sqlite3.connect(str(self.path), check_same_thread=False)
         self.conn.row_factory = sqlite3.Row
         self.conn.execute("PRAGMA foreign_keys=ON")
-        self.conn.execute("PRAGMA busy_timeout=5000")
+        self.conn.execute("PRAGMA busy_timeout=30000")
         self._lock = threading.RLock()
         self._tx_depth = 0
         self._post_commit_callbacks: list[Callable[[], None]] = []
@@ -281,6 +313,16 @@ class Database:
                 "last_trace_id": "TEXT",
             },
         )
+        self._ensure_columns(
+            "lesson_cards",
+            {
+                "utility_score": "REAL NOT NULL DEFAULT 0",
+                "last_feedback_at": "TEXT",
+            },
+        )
+        self.conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_lesson_cards_utility ON lesson_cards(scope, status, utility_score, hit_count, updated_at)"
+        )
         self.conn.commit()
 
     def _ensure_columns(self, table: str, columns: dict[str, str]) -> None:
@@ -290,17 +332,23 @@ class Database:
                 self.conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {ddl}")
 
     def execute(self, sql: str, params: tuple[Any, ...] = ()) -> sqlite3.Cursor:
-        with self._lock:
-            try:
-                cursor = self.conn.execute(sql, params)
-            except Exception:
-                if self._tx_depth == 0:
-                    self.conn.rollback()
-                raise
-            else:
-                if self._tx_depth == 0:
-                    self.conn.commit()
-                return cursor
+        for attempt in range(8):
+            with self._lock:
+                try:
+                    cursor = self.conn.execute(sql, params)
+                except Exception as exc:
+                    if self._tx_depth == 0:
+                        self.conn.rollback()
+                    if self._is_busy(exc) and attempt < 7:
+                        pass
+                    else:
+                        raise
+                else:
+                    if self._tx_depth == 0:
+                        self.conn.commit()
+                    return cursor
+            self._sleep_before_retry(attempt)
+        raise RuntimeError("unreachable sqlite execute retry state")
 
     def query(self, sql: str, params: tuple[Any, ...] = ()) -> list[sqlite3.Row]:
         with self._lock:
@@ -311,7 +359,7 @@ class Database:
         with self._lock:
             outermost = self._tx_depth == 0
             if outermost:
-                self.conn.execute("BEGIN IMMEDIATE")
+                self._begin_immediate_with_retry()
             self._tx_depth += 1
             try:
                 yield
@@ -336,6 +384,28 @@ class Database:
                 callback()
             else:
                 self._post_commit_callbacks.append(callback)
+
+    def _begin_immediate_with_retry(self) -> None:
+        for attempt in range(8):
+            try:
+                self.conn.execute("BEGIN IMMEDIATE")
+                return
+            except Exception as exc:
+                if self._is_busy(exc) and attempt < 7:
+                    self.conn.rollback()
+                    self._sleep_before_retry(attempt)
+                    continue
+                raise
+        raise RuntimeError("unreachable sqlite transaction retry state")
+
+    def _is_busy(self, exc: Exception) -> bool:
+        if not isinstance(exc, sqlite3.OperationalError):
+            return False
+        message = str(exc).lower()
+        return "database is locked" in message or "database is busy" in message or "locked" in message
+
+    def _sleep_before_retry(self, attempt: int) -> None:
+        time.sleep(min(0.05 * (2**attempt), 1.0))
 
     @contextmanager
     def runtime_lock(self, name: str, ttl_seconds: int = 60):

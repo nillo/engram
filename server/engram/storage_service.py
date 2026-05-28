@@ -368,27 +368,32 @@ class StorageService(ContextService):
                 or dimensions != embedding_meta["dimensions"]
             ):
                 embedding_drift_rows += 1
+        memory_scope_clause = "WHERE scope = ?" if scope else ""
+        memory_scope_params: tuple[Any, ...] = (scope,) if scope else ()
+        fts_scope_clause = "WHERE scope = ?" if scope else ""
+        fts_scope_params: tuple[Any, ...] = (scope,) if scope else ()
+        active_memory_ids = {
+            str(row["id"])
+            for row in self.db.query(
+                f"""
+                SELECT id
+                FROM memories
+                {memory_scope_clause}
+                {('AND' if scope else 'WHERE')} status IN ('active', 'reinforced')
+                """,
+                memory_scope_params,
+            )
+        }
+        fts_memory_ids = {
+            str(row["memory_id"])
+            for row in self.db.query(
+                f"SELECT memory_id FROM memories_fts {fts_scope_clause}",
+                fts_scope_params,
+            )
+        }
         checks = {
-            "fts_stale_rows": self.db.query(
-                f"""
-                SELECT COUNT(*) AS count
-                FROM memories_fts f
-                LEFT JOIN memories m ON m.id = f.memory_id
-                WHERE (m.id IS NULL OR m.status NOT IN ('active', 'reinforced'))
-                {scope_filter}
-                """,
-                scope_params,
-            )[0]["count"],
-            "fts_missing_rows": self.db.query(
-                f"""
-                SELECT COUNT(*) AS count
-                FROM memories m
-                LEFT JOIN memories_fts f ON f.memory_id = m.id
-                WHERE m.status IN ('active', 'reinforced') AND f.memory_id IS NULL
-                {scope_filter}
-                """,
-                scope_params,
-            )[0]["count"],
+            "fts_stale_rows": len(fts_memory_ids - active_memory_ids),
+            "fts_missing_rows": len(active_memory_ids - fts_memory_ids),
             "orphan_links": self.db.query(
                 """
                 SELECT COUNT(*) AS count

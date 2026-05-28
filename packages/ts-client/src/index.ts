@@ -4,6 +4,9 @@ export type MemoryMutationAction = "pin" | "unpin" | "archive" | "reinforce" | "
 export type MemoryReviewAction = "approve" | "reject" | "archive";
 export type MemoryFeedbackSignal = "helpful" | "used" | "ignored" | "harmful";
 export type LifecycleState = "raw" | "active" | "reinforced" | "superseded" | "contradicted" | "archived";
+export type ProviderProfile = "claude" | "codex" | "cline" | "opencode" | "openai" | "generic";
+export type TokenEstimationSource = "provider_reported" | "local_tokenizer" | "profile_estimate" | "char_fallback";
+export type SavingsConfidence = "measured" | "estimated" | "unavailable";
 
 export interface MemoryRecord {
   id: string;
@@ -26,10 +29,89 @@ export interface MemoryRecord {
   embedding_dimensions: number;
 }
 
+export interface LessonCard {
+  id: string;
+  scope: string;
+  failure: string;
+  trigger: string;
+  wrong_approach?: string | null;
+  cause?: string | null;
+  fix?: string | null;
+  proof_tests: string[];
+  warning: string;
+  files: string[];
+  commands: string[];
+  source_memory_ids: string[];
+  hit_count: number;
+  status: string;
+  created_at: string;
+  updated_at: string;
+  last_used_at?: string | null;
+  utility_score: number;
+  last_feedback_at?: string | null;
+}
+
+export interface FragilityItem {
+  file: string;
+  score: number;
+  memories: string[];
+  lessons: string[];
+  failures: string[];
+  tests: string[];
+  last_seen_at?: string | null;
+}
+
+export interface FragilityReport {
+  scope: string;
+  file?: string | null;
+  items: FragilityItem[];
+}
+
+export interface OnboardingPacket {
+  scope: string;
+  lessons: LessonCard[];
+  recurring_failures: MemoryRecord[];
+  fragile_files: FragilityItem[];
+  useful_commands: string[];
+  useful_tests: string[];
+  open_loops: MemoryRecord[];
+  rejected_approaches: MemoryRecord[];
+}
+
+export interface LessonPack {
+  schema_version: number;
+  product: string;
+  source_scope: string;
+  created_at: string;
+  lessons: LessonCard[];
+}
+
+export interface LessonPackImportResult {
+  scope: string;
+  imported: number;
+  status: string;
+  lesson_ids: string[];
+}
+
 export interface RecallCandidate {
   memory: MemoryRecord;
   score: number;
   reasons: string[];
+}
+
+export interface ContextStats {
+  provider_profile: ProviderProfile;
+  packet_chars: number;
+  packet_bytes: number;
+  packet_tokens_estimated: number;
+  budget_tokens: number;
+  baseline_tokens_estimated?: number | null;
+  estimated_context_savings_percent?: number | null;
+  token_estimation_source: TokenEstimationSource;
+  savings_confidence: SavingsConfidence;
+  selected_memory_count: number;
+  dropped_low_roi_count: number;
+  abstained: boolean;
 }
 
 export interface Workspace {
@@ -40,6 +122,7 @@ export interface Workspace {
   context_packet: string;
   memories: RecallCandidate[];
   trace_id: string;
+  context_stats?: ContextStats | null;
 }
 
 export interface ObserveEvent {
@@ -56,6 +139,10 @@ export interface ThinkRequest {
   budget_tokens?: number;
   task_state?: Record<string, unknown>;
   intent?: MemoryIntent;
+  provider_profile?: ProviderProfile;
+  baseline_text?: string;
+  baseline_tokens?: number;
+  show_context_stats?: boolean;
 }
 
 export interface ObserveResponse {
@@ -135,6 +222,10 @@ export interface WorkPrepareRequest {
   symbols?: string[];
   budget_tokens?: number;
   intent?: MemoryIntent;
+  provider_profile?: ProviderProfile;
+  baseline_text?: string;
+  baseline_tokens?: number;
+  show_context_stats?: boolean;
 }
 
 export interface WorkContext {
@@ -339,8 +430,27 @@ export class EngramClient {
     return this.get(`/v1/audit${suffix ? `?${suffix}` : ""}`);
   }
 
-  lessons(scope = "global", status = "active"): Promise<Array<Record<string, unknown>>> {
+  lessons(scope = "global", status = "active"): Promise<LessonCard[]> {
     return this.get(`/v1/lessons?scope=${encodeURIComponent(scope)}&status=${encodeURIComponent(status)}`);
+  }
+
+  exportLessons(scope = "global"): Promise<LessonPack> {
+    return this.post("/v1/lessons/export", { scope });
+  }
+
+  importLessons(path: string, scope = "global", trusted = false): Promise<LessonPackImportResult> {
+    return this.post("/v1/lessons/import", { path, scope, trusted });
+  }
+
+  onboard(scope = "global", format: "json" | "markdown" = "json", limit = 8): Promise<OnboardingPacket | Record<string, unknown>> {
+    const query = new URLSearchParams({ scope, format, limit: String(limit) });
+    return this.get(`/v1/onboard?${query}`);
+  }
+
+  fragility(scope = "global", file?: string, limit = 10): Promise<FragilityReport> {
+    const query = new URLSearchParams({ scope, limit: String(limit) });
+    if (file) query.set("file", file);
+    return this.get(`/v1/fragility?${query}`);
   }
 
   inbox(scope = "global", status = "pending"): Promise<Array<Record<string, unknown>>> {

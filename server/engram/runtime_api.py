@@ -22,9 +22,16 @@ from .models import (
     EvalMetric,
     EvalRun,
     EvalRunRequest,
+    FragilityItem,
+    FragilityReport,
+    FragilityRequest,
     LinkType,
     LifecycleState,
     LessonCard,
+    LessonPack,
+    LessonPackExportRequest,
+    LessonPackImportRequest,
+    LessonPackImportResult,
     MemoryCandidate,
     MemoryFeedbackRecord,
     MemoryFeedbackRequest,
@@ -41,6 +48,8 @@ from .models import (
     MemoryType,
     ObserveResponse,
     ObservedEvent,
+    OnboardingPacket,
+    OnboardingRequest,
     RecallCandidate,
     SleepRequest,
     SleepResponse,
@@ -81,6 +90,15 @@ class RuntimeApiService(ContextService):
         expanded = self._expand_graph(seeds, request.scope)
         ranked = sorted(expanded.values(), key=lambda item: item.score, reverse=True)
         packet, selected = self._compile_workspace(request, ranked, intent)
+        context_stats = self.context_meter.stats(
+            packet,
+            budget_tokens=request.budget_tokens,
+            provider_profile=request.provider_profile,
+            selected_memory_count=len(selected),
+            candidate_count=len(ranked),
+            baseline_text=request.baseline_text,
+            baseline_tokens=request.baseline_tokens,
+        )
         trace_id = new_id("trc")
         workspace_id = new_id("wrk")
         created_at = now()
@@ -91,6 +109,7 @@ class RuntimeApiService(ContextService):
             "candidate_count": len(ranked),
             "selected_ids": [item.memory.id for item in selected],
             "lesson_ids": [lesson.id for lesson in self._select_lessons(request.scope, request.goal, request.task_state, limit=8)],
+            "context_stats": context_stats.model_dump(mode="json"),
             "candidates": [
                 {"id": item.memory.id, "score": item.score, "reasons": item.reasons}
                 for item in ranked[:50]
@@ -119,6 +138,7 @@ class RuntimeApiService(ContextService):
             context_packet=packet,
             memories=selected,
             trace_id=trace_id,
+            context_stats=context_stats if request.show_context_stats else None,
         )
 
 
@@ -327,6 +347,10 @@ class RuntimeApiService(ContextService):
                 budget_tokens=request.budget_tokens,
                 task_state=task_state,
                 intent=request.intent,
+                provider_profile=request.provider_profile,
+                baseline_text=request.baseline_text,
+                baseline_tokens=request.baseline_tokens,
+                show_context_stats=request.show_context_stats,
             )
         )
         if request.session_id:
@@ -549,7 +573,7 @@ class RuntimeApiService(ContextService):
 
     def list_lessons(self, scope: str = "global", status: str = "active") -> list[LessonCard]:
         rows = self.db.query(
-            "SELECT * FROM lesson_cards WHERE scope = ? AND status = ? ORDER BY hit_count DESC, updated_at DESC",
+            "SELECT * FROM lesson_cards WHERE scope = ? AND status = ? ORDER BY utility_score DESC, hit_count DESC, updated_at DESC",
             (scope, status),
         )
         return [self._lesson_from_row(row) for row in rows]
@@ -591,6 +615,210 @@ class RuntimeApiService(ContextService):
         )
         updated = self.db.query("SELECT * FROM memory_inbox WHERE id = ?", (review_id,))[0]
         return self._review_from_row(updated)
+
+
+    def onboarding_packet(self, request: OnboardingRequest) -> OnboardingPacket | dict[str, Any]:
+        lessons = self.list_lessons(request.scope)[: request.limit]
+        failures = [
+            memory
+            for memory in self.error_book(request.scope)
+            if memory.type in {MemoryType.ERROR, MemoryType.WARNING, MemoryType.USER_CORRECTION}
+        ][: request.limit]
+        packet = OnboardingPacket(
+            scope=request.scope,
+            lessons=lessons,
+            recurring_failures=failures,
+            fragile_files=self.fragility_report(FragilityRequest(scope=request.scope, limit=request.limit)).items,
+            useful_commands=self._top_artifact_values(request.scope, "commands_json", "command", request.limit),
+            useful_tests=self._top_artifact_values(request.scope, "tests_json", "test", request.limit),
+            open_loops=self.list_memories(request.scope, memory_type=MemoryType.OPEN_LOOP.value)[: request.limit],
+            rejected_approaches=self.list_memories(request.scope, memory_type=MemoryType.REJECTED_APPROACH.value)[: request.limit],
+        )
+        if request.format == "markdown":
+            return {"scope": request.scope, "format": "markdown", "content": self._onboarding_markdown(packet)}
+        return packet
+
+
+    def fragility_report(self, request: FragilityRequest) -> FragilityReport:
+        items: dict[str, FragilityItem] = {}
+
+        def item_for(path: str) -> FragilityItem:
+            if path not in items:
+                items[path] = FragilityItem(file=path, score=0.0)
+            return items[path]
+
+        for lesson in self.list_lessons(request.scope):
+            for path in lesson.files:
+                if request.file and path != request.file:
+                    continue
+                item = item_for(path)
+                item.score += 5 + min(3, lesson.hit_count) + max(0.0, lesson.utility_score)
+                item.lessons.append(lesson.id)
+                if lesson.failure:
+                    item.failures.append(lesson.failure)
+                item.tests.extend(test for test in lesson.proof_tests if test not in item.tests)
+                item.last_seen_at = max(filter(None, [item.last_seen_at, lesson.updated_at]), default=lesson.updated_at)
+
+        for memory in self.list_memories(request.scope, status="active"):
+            paths = set(memory.metadata.get("files", []) or [])
+            if memory.type == MemoryType.FILE:
+                paths.add(memory.content)
+                if memory.metadata.get("path"):
+                    paths.add(str(memory.metadata["path"]))
+            for path in paths:
+                if request.file and path != request.file:
+                    continue
+                item = item_for(path)
+                item.memories.append(memory.id)
+                item.last_seen_at = max(filter(None, [item.last_seen_at, memory.updated_at]), default=memory.updated_at)
+                if memory.type in {MemoryType.ERROR, MemoryType.WARNING, MemoryType.USER_CORRECTION}:
+                    item.score += 3 + max(0.0, memory.utility_score)
+                    item.failures.append(memory.content)
+                elif memory.type == MemoryType.REJECTED_APPROACH:
+                    item.score += 2
+                elif memory.type == MemoryType.FIX:
+                    item.score += 1
+                else:
+                    item.score += 0.25
+                item.tests.extend(test for test in (memory.metadata.get("tests", []) or []) if test not in item.tests)
+
+        rows = self.db.query(
+            "SELECT we.* FROM work_events we JOIN work_sessions ws ON ws.id = we.session_id WHERE ws.scope = ?",
+            (request.scope,),
+        )
+        for row in rows:
+            for path in loads(row["files_json"]):
+                if request.file and path != request.file:
+                    continue
+                item = item_for(path)
+                if row["kind"] == WorkEventKind.TEST_FAILED.value:
+                    item.score += 4
+                    item.failures.append(row["content"])
+                elif row["kind"] == WorkEventKind.TEST_PASSED.value:
+                    item.score += 0.5
+                item.last_seen_at = max(filter(None, [item.last_seen_at, row["created_at"]]), default=row["created_at"])
+                item.tests.extend(test for test in loads(row["tests_json"]) if test not in item.tests)
+
+        ordered = sorted(items.values(), key=lambda item: (item.score, item.last_seen_at or ""), reverse=True)[: request.limit]
+        for item in ordered:
+            item.memories = sorted(set(item.memories))
+            item.lessons = sorted(set(item.lessons))
+            item.failures = item.failures[:5]
+            item.tests = sorted(set(item.tests))[:8]
+            item.score = round(item.score, 3)
+        return FragilityReport(scope=request.scope, file=request.file, items=ordered)
+
+
+    def export_lesson_pack(self, request: LessonPackExportRequest) -> LessonPack:
+        pack = LessonPack(source_scope=request.scope, created_at=now(), lessons=self.list_lessons(request.scope))
+        if request.output:
+            Path(request.output).write_text(pack.model_dump_json(indent=2), encoding="utf-8")
+        return pack
+
+
+    def import_lesson_pack(self, request: LessonPackImportRequest) -> LessonPackImportResult:
+        pack = LessonPack(**json.loads(Path(request.path).read_text(encoding="utf-8")))
+        if pack.schema_version != 1:
+            raise ValueError(f"unsupported lesson pack schema_version: {pack.schema_version}")
+        status = "active" if request.trusted else "raw"
+        imported: list[str] = []
+        timestamp = now()
+        with self.db.transaction():
+            self._insert_event(
+                request.scope,
+                EventKind.SYSTEM,
+                "engram",
+                f"Importing {len(pack.lessons)} lessons from {pack.source_scope}",
+                {"source_scope": pack.source_scope, "trusted": request.trusted, "lesson_pack": True},
+            )
+            for lesson in pack.lessons:
+                lesson_id = new_id("les")
+                self.db.execute(
+                    """
+                    INSERT INTO lesson_cards(
+                      id, scope, failure, trigger, wrong_approach, cause, fix,
+                      proof_tests_json, warning, files_json, commands_json,
+                      source_memory_ids_json, hit_count, status, created_at, updated_at,
+                      last_used_at, utility_score, last_feedback_at
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, NULL, ?, NULL)
+                    ON CONFLICT(scope, failure) DO UPDATE SET
+                      trigger = excluded.trigger,
+                      wrong_approach = excluded.wrong_approach,
+                      cause = excluded.cause,
+                      fix = excluded.fix,
+                      proof_tests_json = excluded.proof_tests_json,
+                      warning = excluded.warning,
+                      files_json = excluded.files_json,
+                      commands_json = excluded.commands_json,
+                      status = excluded.status,
+                      utility_score = excluded.utility_score,
+                      updated_at = excluded.updated_at
+                    """,
+                    (
+                        lesson_id,
+                        request.scope,
+                        lesson.failure,
+                        lesson.trigger,
+                        lesson.wrong_approach,
+                        lesson.cause,
+                        lesson.fix,
+                        dumps(lesson.proof_tests),
+                        lesson.warning,
+                        dumps(lesson.files),
+                        dumps(lesson.commands),
+                        dumps([]),
+                        status,
+                        timestamp,
+                        timestamp,
+                        lesson.utility_score if request.trusted else 0.0,
+                    ),
+                )
+                row = self.db.query("SELECT id FROM lesson_cards WHERE scope = ? AND failure = ?", (request.scope, lesson.failure))[0]
+                imported.append(row["id"])
+            self._insert_event(
+                request.scope,
+                EventKind.SYSTEM,
+                "engram",
+                f"Lesson pack import completed: {len(imported)} lessons",
+                {"lesson_ids": imported, "status": status},
+            )
+        return LessonPackImportResult(scope=request.scope, imported=len(imported), status=status, lesson_ids=imported)
+
+
+    def _top_artifact_values(self, scope: str, column: str, memory_metadata_key: str, limit: int) -> list[str]:
+        counts: dict[str, int] = defaultdict(int)
+        memory_key = f"{memory_metadata_key}s"
+        for memory in self.list_memories(scope):
+            if memory.type.value == memory_metadata_key:
+                counts[memory.content] += 2
+            for value in memory.metadata.get(memory_key, []) or []:
+                counts[str(value)] += 1
+            if value := memory.metadata.get(memory_metadata_key):
+                counts[str(value)] += 2
+        rows = self.db.query(
+            f"SELECT we.{column} AS values_json FROM work_events we JOIN work_sessions ws ON ws.id = we.session_id WHERE ws.scope = ?",
+            (scope,),
+        )
+        for row in rows:
+            for value in loads(row["values_json"]):
+                counts[str(value)] += 1
+        return [value for value, _ in sorted(counts.items(), key=lambda item: item[1], reverse=True)[:limit]]
+
+
+    def _onboarding_markdown(self, packet: OnboardingPacket) -> str:
+        lines = [f"# Engram Onboarding: {packet.scope}", ""]
+        lines.append("## Lessons")
+        lines.extend(f"- `{lesson.id}` {lesson.warning or lesson.failure}" for lesson in packet.lessons)
+        lines.append("\n## Fragile Files")
+        lines.extend(f"- `{item.file}` score={item.score} lessons={len(item.lessons)} memories={len(item.memories)}" for item in packet.fragile_files)
+        lines.append("\n## Useful Commands")
+        lines.extend(f"- `{command}`" for command in packet.useful_commands)
+        lines.append("\n## Useful Tests")
+        lines.extend(f"- `{test}`" for test in packet.useful_tests)
+        lines.append("\n## Open Loops")
+        lines.extend(f"- `{memory.id}` {memory.content}" for memory in packet.open_loops)
+        return "\n".join(lines) + "\n"
 
 
     def run_eval(self, request: EvalRunRequest) -> EvalRun:
@@ -699,7 +927,7 @@ class RuntimeApiService(ContextService):
                 self._insert_memory(
                     MemoryCandidate(
                         type=MemoryType.FACT,
-                        content=f"Benchmark memory {idx} stores Engram release fact {idx % 37}.",
+                        content=f"Benchmark memory bench_{idx:06d} stores Engram release fact fact_{idx % 37:03d}.",
                         confidence=0.9,
                         importance=0.55,
                         metadata={"benchmark": True, "index": idx},
@@ -713,7 +941,7 @@ class RuntimeApiService(ContextService):
         workspace = self.think(
             ThinkRequest(
                 scope=request.scope,
-                goal="Which Engram release fact helps with benchmark memory 36?",
+                goal="Which Engram release fact helps with benchmark memory bench_000036?",
                 budget_tokens=1200,
             )
         )

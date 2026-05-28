@@ -13,6 +13,8 @@ dist/
 # Engram runtime state
 .engram/
 .mem/
+benchmarks/results/**/history.db
+benchmarks/results/**/qdrant/
 
 # ContextRelay local session state and tokens
 .contextrelay/
@@ -27,3 +29,7 @@ dist/
 *.p12
 *.crt
 *.cer
+
+# Local benchmark adapter state
+benchmarks/results/**/history*.db
+benchmarks/results/**/qdrant*/

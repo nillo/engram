@@ -22,6 +22,8 @@ from .models import (
     LinkType,
     LifecycleState,
     LessonCard,
+    LessonPack,
+    LessonPackImportResult,
     MemoryCandidate,
     MemoryFeedbackRecord,
     MemoryFeedbackRequest,
@@ -53,6 +55,7 @@ from .models import (
     WorkStartRequest,
     WorkStartResponse,
     Workspace,
+    FragilityItem,
 )
 from .project import project_metadata
 
@@ -229,10 +232,12 @@ class UtilityService(ContextService):
 
     def _attach_workspace_to_session(self, session_id: str, workspace: Workspace) -> None:
         session = self._get_session(session_id)
+        trace = self.get_trace(workspace.trace_id) or {"trace": {}}
         metadata = session["metadata"] | {
             "last_workspace_id": workspace.id,
             "last_trace_id": workspace.trace_id,
             "last_recalled_memory_ids": [item.memory.id for item in workspace.memories],
+            "last_recalled_lesson_ids": (trace.get("trace") or {}).get("lesson_ids") or [],
         }
         self.db.execute(
             """
@@ -247,7 +252,8 @@ class UtilityService(ContextService):
     def _apply_session_outcome_feedback(self, session_id: str, success: bool, tests: list[str], remaining_risk: str | None) -> None:
         session = self._get_session(session_id)
         recalled = session["metadata"].get("last_recalled_memory_ids") or []
-        if not recalled:
+        recalled_lessons = session["metadata"].get("last_recalled_lesson_ids") or []
+        if not recalled and not recalled_lessons:
             return
         signal = MemoryFeedbackSignal.HELPFUL if success and tests else MemoryFeedbackSignal.USED if success else MemoryFeedbackSignal.IGNORED
         reason = "successful task outcome" if success else f"task did not complete cleanly: {remaining_risk or 'unknown risk'}"
@@ -263,6 +269,73 @@ class UtilityService(ContextService):
                     workspace_id=session.get("last_workspace_id"),
                     trace_id=session.get("last_trace_id"),
                 )
+            )
+        for lesson_id in recalled_lessons[:12]:
+            self._feedback_lesson(
+                lesson_id=lesson_id,
+                scope=session["scope"],
+                signal=signal,
+                actor=session["agent"],
+                reason=reason,
+                session_id=session_id,
+                workspace_id=session.get("last_workspace_id"),
+                trace_id=session.get("last_trace_id"),
+            )
+
+
+    def _feedback_lesson(
+        self,
+        lesson_id: str,
+        scope: str,
+        signal: MemoryFeedbackSignal,
+        actor: str,
+        reason: str,
+        session_id: str | None = None,
+        workspace_id: str | None = None,
+        trace_id: str | None = None,
+    ) -> None:
+        rows = self.db.query("SELECT * FROM lesson_cards WHERE id = ? AND scope = ?", (lesson_id, scope))
+        if not rows:
+            return
+        delta = {
+            MemoryFeedbackSignal.HELPFUL: 0.1,
+            MemoryFeedbackSignal.USED: 0.05,
+            MemoryFeedbackSignal.IGNORED: -0.025,
+            MemoryFeedbackSignal.HARMFUL: -0.18,
+        }[signal]
+        timestamp = now()
+        with self.db.transaction():
+            self.db.execute(
+                """
+                INSERT INTO lesson_feedback(
+                  id, scope, lesson_id, session_id, workspace_id, trace_id,
+                  signal, actor, reason, delta, created_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    new_id("lfb"),
+                    scope,
+                    lesson_id,
+                    session_id,
+                    workspace_id,
+                    trace_id,
+                    signal.value,
+                    actor,
+                    reason,
+                    delta,
+                    timestamp,
+                ),
+            )
+            self.db.execute(
+                """
+                UPDATE lesson_cards
+                SET utility_score = MAX(-1.0, MIN(1.0, utility_score + ?)),
+                    last_feedback_at = ?,
+                    updated_at = ?
+                WHERE id = ?
+                """,
+                (delta, timestamp, timestamp, lesson_id),
             )
 
 
@@ -389,6 +462,34 @@ class UtilityService(ContextService):
             MemoryType.SKILL: 0.05,
             MemoryType.ERROR: 0.04,
         }.get(memory_type, 0.0)
+
+
+    def _parse_time(self, value: str | None) -> datetime | None:
+        if not value:
+            return None
+        try:
+            return datetime.fromisoformat(value.replace("Z", "+00:00"))
+        except ValueError:
+            return None
+
+
+    def _decay_factor(
+        self,
+        created_at: str,
+        updated_at: str,
+        last_used_at: str | None = None,
+        last_feedback_at: str | None = None,
+        reinforced: bool = False,
+        pinned: bool = False,
+    ) -> float:
+        if pinned:
+            return 1.0
+        anchor = self._parse_time(last_feedback_at) or self._parse_time(last_used_at) or self._parse_time(updated_at) or self._parse_time(created_at)
+        if anchor is None:
+            return 1.0
+        age_days = max(0.0, (datetime.now(UTC) - anchor).total_seconds() / 86400)
+        half_life = 180.0 if reinforced else 90.0
+        return max(0.15, min(1.0, 0.5 ** (age_days / half_life)))
 
 
     def _evidence_boost(self, evidence: EvidenceClass) -> float:

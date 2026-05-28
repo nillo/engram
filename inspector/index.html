@@ -38,6 +38,7 @@
       <section><h2>Inbox Triage</h2><div id="inbox" class="inbox-list">loading...</div></section>
       <section><h2>Audit</h2><pre id="audit">loading...</pre></section>
       <section><h2>Eval</h2><pre id="eval">loading...</pre></section>
+      <section><h2>Context Efficiency</h2><pre id="contextStats">loading...</pre></section>
       <section><h2>Packet Preview</h2><pre id="packet">loading...</pre></section>
     </main>
     <script>
@@ -93,13 +94,19 @@
         const packet = await json("/v1/think", {
           method: "POST",
           headers: { "content-type": "application/json" },
-          body: JSON.stringify({ scope: $("scope").value, goal: "What should the agent avoid repeating?", budget_tokens: 1200 })
+          body: JSON.stringify({
+            scope: $("scope").value,
+            goal: "What should the agent avoid repeating?",
+            budget_tokens: 1200,
+            provider_profile: "generic"
+          })
         });
+        $("contextStats").textContent = JSON.stringify(packet.context_stats || {}, null, 2);
         $("packet").textContent = packet.context_packet || JSON.stringify(packet, null, 2);
       }
       $("refresh").addEventListener("click", refresh);
       refresh().catch((err) => {
-        for (const id of ["lessons", "audit", "eval", "packet"]) $(id).textContent = String(err);
+        for (const id of ["lessons", "audit", "eval", "contextStats", "packet"]) $(id).textContent = String(err);
         $("inbox").textContent = String(err);
       });
     </script>

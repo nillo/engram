@@ -14,10 +14,14 @@ from .models import (
     BenchmarkRunRequest,
     CommitRequest,
     EvalRunRequest,
+    FragilityRequest,
+    LessonPackExportRequest,
+    LessonPackImportRequest,
     MemoryFeedbackRequest,
     MemoryReviewUpdateRequest,
     MemoryUpdateRequest,
     ObservedEvent,
+    OnboardingRequest,
     SetupRequest,
     SleepRequest,
     ThinkRequest,
@@ -52,11 +56,18 @@ def create_app() -> FastAPI:
 
     @app.middleware("http")
     async def hardening(request: Request, call_next):
+        if request.url.path == "/health":
+            return await call_next(request)
         if token and request.method != "OPTIONS" and request.headers.get("authorization") != f"Bearer {token}":
             return JSONResponse({"detail": "missing or invalid bearer token"}, status_code=401)
         length = request.headers.get("content-length")
-        if length and int(length) > max_body_bytes:
-            return JSONResponse({"detail": "request too large"}, status_code=413)
+        if length:
+            try:
+                content_length = int(length)
+            except ValueError:
+                return JSONResponse({"detail": "invalid content-length"}, status_code=400)
+            if content_length > max_body_bytes:
+                return JSONResponse({"detail": "request too large"}, status_code=413)
         if request.method in {"POST", "PATCH", "DELETE"} and rate_limit > 0:
             key = request.client.host if request.client else "local"
             now_ts = time.monotonic()
@@ -66,12 +77,29 @@ def create_app() -> FastAPI:
             if len(bucket) >= rate_limit:
                 return JSONResponse({"detail": "rate limit exceeded"}, status_code=429)
             bucket.append(now_ts)
-        return await call_next(request)
+        response = await call_next(request)
+        response.headers.setdefault("x-content-type-options", "nosniff")
+        response.headers.setdefault("cache-control", "no-store")
+        return response
     runtime = MemoryRuntime(os.getenv("ENGRAM_DB_PATH", DEFAULT_DB_PATH))
 
     @app.get("/health")
     def health() -> dict[str, str]:
         return {"status": "ok"}
+
+    @app.get("/ready")
+    def ready():
+        report = runtime.doctor()
+        integrity = report.get("integrity", {})
+        warnings = report.get("warnings", [])
+        status = "ok" if integrity.get("status") == "ok" and not warnings else "degraded"
+        return {
+            "status": status,
+            "version": report.get("version"),
+            "database": report.get("database"),
+            "integrity": integrity.get("status"),
+            "warnings": warnings,
+        }
 
     @app.post("/v1/observe")
     def observe(event: ObservedEvent):
@@ -163,6 +191,17 @@ def create_app() -> FastAPI:
     def lessons(scope: str = Query(default="global"), status: str = Query(default="active")):
         return runtime.list_lessons(scope=scope, status=status)
 
+    @app.post("/v1/lessons/export")
+    def lessons_export(request: LessonPackExportRequest):
+        return runtime.export_lesson_pack(request)
+
+    @app.post("/v1/lessons/import")
+    def lessons_import(request: LessonPackImportRequest):
+        try:
+            return runtime.import_lesson_pack(request)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
     @app.get("/v1/lessons/{lesson_id}")
     def lesson(lesson_id: str):
         result = runtime.get_lesson(lesson_id)
@@ -173,6 +212,22 @@ def create_app() -> FastAPI:
     @app.get("/v1/inbox")
     def inbox(scope: str = Query(default="global"), status: str = Query(default="pending")):
         return runtime.list_inbox(scope=scope, status=status)
+
+    @app.get("/v1/onboard")
+    def onboard(
+        scope: str = Query(default="global"),
+        format: str = Query(default="json"),
+        limit: int = Query(default=8, ge=1, le=50),
+    ):
+        return runtime.onboarding_packet(OnboardingRequest(scope=scope, format=format, limit=limit))
+
+    @app.get("/v1/fragility")
+    def fragility(
+        scope: str = Query(default="global"),
+        file: str | None = Query(default=None),
+        limit: int = Query(default=10, ge=1, le=50),
+    ):
+        return runtime.fragility_report(FragilityRequest(scope=scope, file=file, limit=limit))
 
     @app.patch("/v1/inbox/{review_id}")
     def update_inbox(review_id: str, request: MemoryReviewUpdateRequest):

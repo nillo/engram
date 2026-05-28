@@ -1,10 +1,10 @@
-# Engram v0.8 Pass-5 Final Audit Report
+# Engram v0.10 Pass-5 Final Audit Report
 
 Date: 2026-05-27
 
 ## Result
 
-Engram v0.8 covers the pass-5 audit checklist as a single-user local-first coding-agent memory runtime. The critical correctness issues from the re-audit were fixed and regression-tested. The release gate passes.
+Engram v0.10 covers the pass-5 audit checklist as a single-user local-first coding-agent memory runtime. The critical correctness issues from the re-audit were fixed and regression-tested. The release gate passes. v0.10 adds the learning-core and context-efficiency layers on top of that closure: recall-time decay, outcome-weighted Lesson Card utility, provider-independent context stats, onboarding packets, fragility reports, lesson packs, and benchmark gates.
 
 Engram remains intentionally scoped as an engineering experience memory layer, not a codebase index, chat-log archive, hosted team product, or million-memory database.
 
@@ -12,7 +12,7 @@ Engram remains intentionally scoped as an engineering experience memory layer, n
 
 - Hook regex bug: fixed double-escaped pytest pass/fail regexes in `server/engram/hook_adapter.py`.
 - Threaded transactions: guarded SQLite execute/query/transaction paths with an `RLock`; nested `Database.transaction()` remains depth-aware.
-- API hardening: verified bearer token, rate limit, CORS preflight, request-size limit, and trusted setup gating.
+- API hardening: verified bearer token, rate limit, CORS preflight, request-size limit, `/health`, `/ready`, no-store/security headers, and trusted setup gating.
 - FTS drift: repaired local store drift and kept lifecycle sync plus `engram fts rebuild` / `engram integrity verify`.
 - Evidence regression: duplicate memory reinforcement now preserves the strongest evidence class.
 - Admission bypass: agent-inferred memories now enter RAW/Inbox review even if extracted as decisions or warnings.
@@ -26,6 +26,7 @@ Engram remains intentionally scoped as an engineering experience memory layer, n
 - Schema registry: CLI argparse and MCP schemas are generated from one Pydantic-backed tool registry.
 - Post-commit link inference: bounded graph linking now runs outside the write transaction.
 - Pass-5 metric cleanup: stale, lesson, and decoy metrics use selected IDs and relevance predicates instead of substring contamination.
+- Context metering: Claude, Codex, Cline, OpenCode, OpenAI, and generic callers receive packet size, token estimate source, selected/dropped counts, and baseline-aware savings confidence without relying on provider token APIs.
 
 ## Preserved Strengths
 
@@ -36,8 +37,10 @@ Engram remains intentionally scoped as an engineering experience memory layer, n
 
 ## Verification
 
-- `uv run pytest -q` -> 72 passed.
+- `uv run pytest -q` -> 91 passed.
 - `uv run python scripts/live_score.py` -> score 100, earned 124 / total 124.
+- `uv run engram bench anti-repeat --dataset benchmarks/datasets/smoke/anti_repeat.jsonl` -> score 1.0.
+- `uv run engram bench longmemeval --data benchmarks/datasets/smoke/longmemeval_tiny.jsonl` -> recall_at_5 1.0.
 - `uv run python scripts/release_gate.py` -> passed.
 - `uv run engram integrity verify` -> ok.
 - `uv run python -m compileall -q server tests scripts` -> passed.
@@ -46,9 +49,9 @@ Engram remains intentionally scoped as an engineering experience memory layer, n
 - Integration JSON examples -> parsed with `uv run python -m json.tool`.
 - Integration TOML examples -> parsed with Python `tomllib`.
 - `npm link ./packages/cli` -> up to date.
-- `engram --version` -> 0.8.0.
-- `engram-mcp --version` -> 0.8.0.
-- `engram-hook --version` -> 0.8.0.
+- `engram --version` -> 0.10.0.
+- `engram-mcp --version` -> 0.10.0.
+- `engram-hook --version` -> 0.10.0.
 
 ## Competitive Position
 
@@ -66,4 +69,4 @@ Closest competitors still include AgentMemory, Letta Code, ClawMem, claude-memor
 
 ## Verdict
 
-Engram v0.8 is credible as a local single-user cognitive memory runtime for coding agents. It is not a generic memory SDK and should not market itself as a codebase indexer. Its product wedge is disciplined anti-repeat engineering memory with evidence, lifecycle, Lesson Cards, audit, replay, setup, hooks, MCP, and release proof.
+Engram v0.10 is credible as a local single-user cognitive memory runtime for coding agents. It is not a generic memory SDK and should not market itself as a codebase indexer. Its product wedge is disciplined anti-repeat engineering memory with evidence, lifecycle, Lesson Cards, audit, replay, setup, hooks, MCP, adaptive recall, provider-independent context metering, onboarding, fragility reports, lesson packs, and release proof.

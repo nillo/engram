@@ -1,6 +1,6 @@
 # Engram Audit Coverage
 
-This document maps the full audit synthesis to the v0.8 implementation.
+This document maps the full audit synthesis to the v0.10 implementation.
 
 ## Current Status
 
@@ -12,8 +12,12 @@ with users outside the original development loop.
 Latest local verification:
 
 ```bash
-uv run pytest -q                 # 72 passed
+uv run pytest -q                 # 91 passed
 uv run python scripts/live_score.py  # score 100 / 124
+uv run engram bench anti-repeat --dataset benchmarks/datasets/smoke/anti_repeat.jsonl # score 1.0
+uv run engram bench longmemeval --data benchmarks/datasets/smoke/longmemeval_tiny.jsonl # recall_at_5 1.0
+uv run engram bench compare --system engram,external --adapter-command "<fixture>" # adapter protocol ok
+uv run python scripts/stress_gate.py # 100k memories + drift/hooks/sleep integrity passed
 uv run python scripts/release_gate.py # passed
 ```
 
@@ -22,8 +26,11 @@ uv run python scripts/release_gate.py # passed
 - `service.py` god class: covered. `MemoryRuntime` is now a thin facade and the runtime logic is split into runtime API, storage, recall, lifecycle, lesson, setup, replay, and utility services.
 - `service.py` costume risk: covered. `MemoryRuntime` no longer inherits service mixins; it delegates to explicit service objects through `RuntimeContext`.
 - Misleading embedding claim: covered. The default `HashEmbedding` is documented as a deterministic lexical sketch, semantic embeddings are opt-in through the `Embedder` protocol, and stored memories carry embedding provenance.
-- Transactions and FTS drift: covered. SQLite writes use transaction support, `busy_timeout=5000`, lifecycle transitions sync FTS, and `engram integrity verify` detects stale/missing FTS rows.
-- API hardening: covered for local production. Bearer auth, request-size limits, CORS allowlist, mutating endpoint rate limits, and trusted setup gating are implemented and tested.
+- Transactions and FTS drift: covered. SQLite writes use transaction support, `busy_timeout=30000` plus bounded busy retries, lifecycle transitions sync FTS, and `engram integrity verify` detects stale/missing FTS rows.
+- Production stress: covered. `scripts/stress_gate.py` verifies a 100k-memory
+  resident store, long-running lifecycle drift, concurrent hook writes, repeated
+  sleep/consolidation cycles, and final integrity.
+- API hardening: covered for local production. Bearer auth, request-size limits, CORS allowlist, mutating endpoint rate limits, unauthenticated `/health`, protected `/ready`, no-store/security headers, and trusted setup gating are implemented and tested.
 - Broken npm distribution: covered. `@proofofwork/engram` bundles the Python runtime during `npm pack`, and temp global install smoke tests verify `engram` and `engram-mcp`.
 - Naming consistency: covered. Public product naming is Engram; npm packages use the `@proofofwork` scope, and Engram names are used for CLI, MCP tools, environment variables, and setup output.
 - `live_score.py` overclaim: covered. README now calls it a smoke score; eval metrics include precision, decoy contamination, stale suppression, token reduction, and lesson recall.
@@ -57,6 +64,10 @@ uv run python scripts/release_gate.py # passed
 - Replay UX and determinism: covered. TTY stdin fails fast, missing files exit non-zero, and replay round trips preserve event sequence.
 - Inspector triage: covered. The inspector can approve, reject, and archive pending inbox items.
 - Release proof: covered. `engram release check` runs strict doctor, 10k benchmark, Python wheel smoke, npm smoke, TypeScript build, MCP initialize, and integrity checks.
+- Learning core: covered. Recall-time decay, outcome-weighted memory and Lesson Card utility, project onboarding packets, per-file fragility reports, and Lesson Card export/import are implemented and tested.
+- Benchmark adapters: covered. Compare supports optional Mem0 and a generic subprocess adapter, with release-gated protocol validation and Engram-owned scoring.
+- Provider token usage gaps: covered. `context_stats` reports packet size and provider-profile token estimates for Claude, Codex, Cline, OpenCode, OpenAI, and generic callers; savings percentages are only populated when an observed or supplied baseline exists.
+- Release artifact hygiene: covered. The release gate rejects wheel, sdist, and npm tarball members that include local runtime databases, vector stores, caches, env files, keys, or ContextRelay/Engram state.
 
 ## Preserved Strengths
 
@@ -67,7 +78,7 @@ uv run python scripts/release_gate.py # passed
 
 ## Intentionally Not Claimed
 
-- Hosted/team SaaS readiness is not claimed in v0.8; team mode only adds guardrails.
+- Hosted/team SaaS readiness is not claimed in v0.10; team mode only adds guardrails.
 - Million-memory scale is not claimed.
 - Generic memory SDK parity is not claimed.
 - Trademark safety for the Engram name is unresolved by code. The package identity is intentionally scoped as `@proofofwork/engram` and lowercase package names, but legal/name clearance remains external.

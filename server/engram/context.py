@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from .context_meter import ContextMeter
 from .db import Database
 from .embedding import Embedder, create_embedder
 from .workers import EngineeringExtractionWorker, LinkInferenceWorker, MemoryExtractionWorker, SensoryWorker
@@ -20,6 +21,7 @@ class RuntimeContext:
     extraction_worker: MemoryExtractionWorker
     engineering_worker: EngineeringExtractionWorker
     link_worker: LinkInferenceWorker
+    context_meter: ContextMeter
     link_executor: ThreadPoolExecutor
     link_futures: list[Future]
     link_futures_lock: threading.Lock
@@ -35,6 +37,7 @@ class RuntimeContext:
             extraction_worker=MemoryExtractionWorker(),
             engineering_worker=EngineeringExtractionWorker(),
             link_worker=LinkInferenceWorker(),
+            context_meter=ContextMeter(),
             link_executor=ThreadPoolExecutor(max_workers=1, thread_name_prefix="engram-linker"),
             link_futures=[],
             link_futures_lock=threading.Lock(),
@@ -72,6 +75,10 @@ class ContextService:
     @property
     def link_worker(self) -> LinkInferenceWorker:
         return self.context.link_worker
+
+    @property
+    def context_meter(self) -> ContextMeter:
+        return self.context.context_meter
 
     def __getattr__(self, name: str) -> Any:
         if self.context.facade is None:

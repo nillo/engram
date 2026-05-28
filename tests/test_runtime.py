@@ -4,14 +4,23 @@ import json
 import sys
 import threading
 import time
+import types
+from datetime import UTC, datetime, timedelta
 
+from engram.benchmarks import run_anti_repeat_benchmark, run_compare_benchmark, run_longmemeval_benchmark
 from engram.context import RuntimeContext
 from engram.cli import main as cli_main
 from engram.embedding import HashEmbedding
 from engram.models import (
+    BenchmarkAntiRepeatRequest,
+    BenchmarkCompareRequest,
+    BenchmarkLongMemEvalRequest,
     EventKind,
     EvidenceClass,
     EvalRunRequest,
+    FragilityRequest,
+    LessonPackExportRequest,
+    LessonPackImportRequest,
     LifecycleState,
     MemoryCandidate,
     MemoryFeedbackRequest,
@@ -23,6 +32,9 @@ from engram.models import (
     MemoryUpdateRequest,
     MemoryType,
     ObservedEvent,
+    OnboardingRequest,
+    ProviderProfile,
+    SavingsConfidence,
     SetupRequest,
     SleepRequest,
     ThinkRequest,
@@ -36,7 +48,7 @@ from engram.hook_adapter import HookAdapter
 from engram.mcp_server import McpServer
 from engram.runtime_api import RuntimeApiService
 from engram.service import MemoryRuntime
-from engram.tool_registry import COMMANDS
+from engram.tool_registry import COMMANDS, cli_payload
 
 
 def runtime() -> MemoryRuntime:
@@ -85,7 +97,7 @@ def test_cli_version_flag(monkeypatch, capsys) -> None:
     except SystemExit as exc:
         assert exc.code == 0
 
-    assert "engram 0.8.0" in capsys.readouterr().out
+    assert "engram 0.10.0" in capsys.readouterr().out
 
 
 def test_runtime_is_split_into_focused_services() -> None:
@@ -97,6 +109,76 @@ def test_runtime_is_split_into_focused_services() -> None:
     assert Path("server/engram/recall_service.py").exists()
     assert Path("server/engram/lifecycle_service.py").exists()
     assert Path("server/engram/storage_service.py").exists()
+
+
+def test_release_gate_rejects_local_state_in_artifacts(tmp_path) -> None:
+    import importlib.util
+    import tarfile
+    import zipfile
+    from pathlib import Path
+
+    spec = importlib.util.spec_from_file_location("release_gate", Path("scripts/release_gate.py"))
+    assert spec is not None and spec.loader is not None
+    release_gate = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(release_gate)
+
+    clean = tmp_path / "clean.whl"
+    with zipfile.ZipFile(clean, "w") as archive:
+        archive.writestr("engram/service.py", "pass\n")
+
+    release_gate.assert_artifact_clean(clean)
+
+    dirty = tmp_path / "dirty.tgz"
+    leaked = tmp_path / "engram.sqlite3"
+    leaked.write_text("sqlite", encoding="utf-8")
+    with tarfile.open(dirty, "w:gz") as archive:
+        archive.add(leaked, arcname="package/.engram/engram.sqlite3")
+
+    try:
+        release_gate.assert_artifact_clean(dirty)
+    except RuntimeError as exc:
+        assert "forbidden production files" in str(exc)
+    else:
+        raise AssertionError("artifact content check should reject local state")
+
+
+def test_hook_sessions_are_stored_in_sqlite(tmp_path) -> None:
+    db = tmp_path / "engram.sqlite3"
+    adapter = HookAdapter(db, emit_context=False)
+
+    assert adapter.run("UserPromptSubmit", "claude-code", {"session_id": "hook-db", "cwd": str(tmp_path), "prompt": "Fix hooks"}) == 0
+
+    runtime = MemoryRuntime(db)
+    rows = runtime.db.query("SELECT session_key, session_id FROM hook_sessions WHERE session_key = ?", ("hook-db",))
+    assert rows
+    assert rows[0]["session_id"].startswith("ses_")
+    assert not (tmp_path / ".engram" / "hook_sessions.json").exists()
+
+
+def test_stress_gate_harness_runs_small_profile(tmp_path) -> None:
+    import importlib.util
+    from pathlib import Path
+
+    spec = importlib.util.spec_from_file_location("stress_gate", Path("scripts/stress_gate.py"))
+    assert spec is not None and spec.loader is not None
+    stress_gate = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(stress_gate)
+
+    report = stress_gate.run_stress_gate(
+        tmp_path / "stress.sqlite3",
+        size=40,
+        drift_cycles=3,
+        hook_workers=2,
+        hook_sessions=4,
+        sleep_cycles=3,
+        max_think_seconds=5.0,
+    )
+
+    assert report["integrity"]["status"] == "ok"
+    assert report["bulk"]["size"] == 40
+    assert report["hooks"]["hook_session_rows"] >= 4
+    assert report["drift"]["cycles"] == 3
+    assert report["sleep"]["cycles"] == 3
 
 
 def test_runtime_uses_explicit_services_not_mixin_inheritance() -> None:
@@ -198,6 +280,154 @@ def test_cli_uses_engram_db_path_env_by_default(monkeypatch, tmp_path, capsys) -
     assert observed["memories"]
 
 
+def test_cli_bench_anti_repeat_writes_reports(monkeypatch, tmp_path, capsys) -> None:
+    output = tmp_path / "bench-report"
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "engram",
+            "bench",
+            "anti-repeat",
+            "--dataset",
+            "benchmarks/datasets/smoke/anti_repeat.jsonl",
+            "--output",
+            str(output),
+        ],
+    )
+
+    cli_main()
+    run = json.loads(capsys.readouterr().out)
+
+    assert run["name"] == "anti-repeat"
+    assert run["metrics"]["pass_rate"] == 1.0
+    assert (output / "results.json").exists()
+    assert "# Engram Benchmark: anti-repeat" in (output / "report.md").read_text(encoding="utf-8")
+
+
+def test_bench_longmemeval_tiny_fixture_reports_recall() -> None:
+    run = run_longmemeval_benchmark(
+        runtime(),
+        BenchmarkLongMemEvalRequest(data="benchmarks/datasets/smoke/longmemeval_tiny.jsonl"),
+    )
+
+    assert run.name == "longmemeval-retrieval"
+    assert run.metrics["recall_at_5"] == 1.0
+    assert run.metrics["mrr"] > 0
+    assert all("selected_session_ids" in result.details for result in run.case_results)
+
+
+def test_anti_repeat_benchmark_scores_lesson_and_proof_recall() -> None:
+    run = run_anti_repeat_benchmark(
+        runtime(),
+        BenchmarkAntiRepeatRequest(dataset="benchmarks/datasets/smoke/anti_repeat.jsonl"),
+    )
+
+    assert run.metrics["engram_anti_repeat_score"] == 1.0
+    assert run.metrics["lesson_recall_rate"] == 1.0
+    assert run.metrics["proof_test_recall_rate"] == 1.0
+    assert run.config["dataset_hash"]
+    assert run.config["engram_version"]
+
+
+def test_compare_benchmark_runs_local_baselines() -> None:
+    run = run_compare_benchmark(
+        runtime(),
+        BenchmarkCompareRequest(dataset="benchmarks/datasets/smoke/anti_repeat.jsonl", system="all"),
+    )
+
+    assert run.system == "engram,full-history,no-memory"
+    assert run.metrics["engram.pass_rate"] == 1.0
+    assert run.metrics["full-history.engram_anti_repeat_score"] < run.metrics["engram.engram_anti_repeat_score"]
+    assert run.metrics["no-memory.engram_anti_repeat_score"] < run.metrics["full-history.engram_anti_repeat_score"]
+    assert run.metrics["engram_vs_no_memory_delta"] > 0
+
+
+def test_compare_benchmark_runs_external_subprocess_adapter() -> None:
+    command = f"{sys.executable} tests/fixtures/anti_repeat_external_adapter.py"
+    run = run_compare_benchmark(
+        runtime(),
+        BenchmarkCompareRequest(
+            dataset="benchmarks/datasets/smoke/anti_repeat.jsonl",
+            system="engram,external",
+            adapter_name="fixture",
+            adapter_command=command,
+        ),
+    )
+
+    assert run.system == "engram,external"
+    assert run.metrics["engram.engram_anti_repeat_score"] == 1.0
+    assert run.metrics["fixture.expected_phrase_recall_rate"] == 1.0
+    assert all(result.details["system"] in {"engram", "fixture"} for result in run.case_results)
+
+
+def test_compare_benchmark_external_adapter_validation() -> None:
+    try:
+        run_compare_benchmark(
+            runtime(),
+            BenchmarkCompareRequest(dataset="benchmarks/datasets/smoke/anti_repeat.jsonl", system="external"),
+        )
+    except ValueError as exc:
+        assert "--adapter-command is required" in str(exc)
+    else:
+        raise AssertionError("external adapter without command should fail")
+
+
+def test_cli_payload_preserves_adapter_command() -> None:
+    args = types.SimpleNamespace(
+        command="bench",
+        bench_command="compare",
+        _engram_handler="engram_bench_compare",
+        dataset="benchmarks/datasets/smoke/anti_repeat.jsonl",
+        system="external",
+        adapter_command="python tests/fixtures/anti_repeat_external_adapter.py",
+        version="0.10.0",
+    )
+
+    payload = cli_payload(args)
+
+    assert payload["adapter_command"] == "python tests/fixtures/anti_repeat_external_adapter.py"
+    assert "bench_command" not in payload
+
+
+def test_compare_benchmark_mem0_adapter_with_fake_client(monkeypatch) -> None:
+    class FakeMemory:
+        def __init__(self) -> None:
+            self.rows: dict[str, list[str]] = {}
+
+        def add(self, text=None, *, messages=None, user_id="default", metadata=None):
+            if messages:
+                text = "\n".join(str(message.get("content", "")) for message in messages)
+            self.rows.setdefault(user_id, []).append(str(text))
+
+        def search(self, query, *, user_id="default", limit=12):
+            return [{"memory": item} for item in self.rows.get(user_id, [])[:limit]]
+
+    fake_module = types.SimpleNamespace(Memory=FakeMemory, MemoryClient=lambda api_key=None: FakeMemory())
+    monkeypatch.setitem(sys.modules, "mem0", fake_module)
+
+    run = run_compare_benchmark(
+        runtime(),
+        BenchmarkCompareRequest(dataset="benchmarks/datasets/smoke/anti_repeat.jsonl", system="mem0"),
+    )
+
+    assert run.system == "mem0"
+    assert run.metrics["mem0.engram_anti_repeat_score"] > 0
+    assert all(result.details["system"] == "mem0" for result in run.case_results)
+
+
+def test_benchmark_dataset_validation_reports_missing_fields(tmp_path) -> None:
+    bad = tmp_path / "bad.jsonl"
+    bad.write_text('{"scenario_id":"bad","session_2_prompt":"Fix it"}\n', encoding="utf-8")
+
+    try:
+        run_anti_repeat_benchmark(runtime(), BenchmarkAntiRepeatRequest(dataset=str(bad)))
+    except ValueError as exc:
+        assert "missing required field session_1_events" in str(exc)
+    else:
+        raise AssertionError("invalid benchmark dataset should fail")
+
+
 def test_cli_replay_run_missing_file_exits_nonzero(monkeypatch, tmp_path, capsys) -> None:
     missing = tmp_path / "missing.json"
     monkeypatch.setattr(sys, "argv", ["engram", "--db", str(tmp_path / "engram.sqlite3"), "replay", "run", str(missing)])
@@ -296,6 +526,80 @@ def test_think_recalls_preference_without_full_history() -> None:
     assert "prefer concise engineering plans" in workspace.context_packet
     assert workspace.trace_id
     assert len(workspace.memories) >= 1
+
+
+def test_think_reports_provider_independent_context_stats() -> None:
+    mem = runtime()
+    mem.observe(ObservedEvent(scope="demo", content="Decision: Engram should meter context without relying on provider token APIs."))
+
+    workspace = mem.think(
+        ThinkRequest(
+            scope="demo",
+            goal="How should Engram meter context?",
+            budget_tokens=500,
+            provider_profile=ProviderProfile.CLAUDE,
+            baseline_tokens=2_000,
+        )
+    )
+
+    assert workspace.context_stats is not None
+    assert workspace.context_stats.provider_profile == ProviderProfile.CLAUDE
+    assert workspace.context_stats.packet_tokens_estimated > 0
+    assert workspace.context_stats.packet_bytes >= workspace.context_stats.packet_chars
+    assert workspace.context_stats.baseline_tokens_estimated == 2_000
+    assert workspace.context_stats.savings_confidence == SavingsConfidence.MEASURED
+    assert workspace.context_stats.estimated_context_savings_percent is not None
+    assert "context_stats" not in workspace.context_packet
+
+
+def test_think_marks_savings_unavailable_without_observed_baseline() -> None:
+    mem = runtime()
+
+    workspace = mem.think(ThinkRequest(scope="demo", goal="Unrelated cold start", show_context_stats=True))
+
+    assert workspace.context_stats is not None
+    assert workspace.context_stats.baseline_tokens_estimated is None
+    assert workspace.context_stats.estimated_context_savings_percent is None
+    assert workspace.context_stats.savings_confidence == SavingsConfidence.UNAVAILABLE
+    assert workspace.context_stats.abstained
+
+
+def test_context_stats_can_be_hidden_from_response() -> None:
+    mem = runtime()
+
+    workspace = mem.think(ThinkRequest(scope="demo", goal="Hide context stats", show_context_stats=False))
+
+    assert workspace.context_stats is None
+
+
+def test_decay_ranking_prefers_fresh_memory_unless_pinned() -> None:
+    mem = runtime()
+    old = mem._insert_memory(
+        MemoryCandidate(type=MemoryType.FACT, content="Graph recall bug prefers alias fix.", confidence=0.9, importance=0.7),
+        "demo",
+        None,
+        forced_evidence=EvidenceClass.TEST_PROVEN,
+    )
+    fresh = mem._insert_memory(
+        MemoryCandidate(type=MemoryType.FACT, content="Graph recall bug prefers alias fix with fresh context.", confidence=0.9, importance=0.7),
+        "demo",
+        None,
+        forced_evidence=EvidenceClass.TEST_PROVEN,
+    )
+    old_time = (datetime.now(UTC) - timedelta(days=365)).isoformat()
+    mem.db.execute("UPDATE memories SET updated_at = ?, created_at = ? WHERE id = ?", (old_time, old_time, old.id))
+
+    workspace = mem.think(ThinkRequest(scope="demo", goal="How should we fix graph recall bug alias?", budget_tokens=700))
+    selected = [item.memory.id for item in workspace.memories]
+
+    assert selected.index(fresh.id) < selected.index(old.id)
+    assert any("decay:" in reason for item in workspace.memories if item.memory.id == old.id for reason in item.reasons)
+
+    mem.update_memory(old.id, MemoryUpdateRequest(action=MemoryMutationAction.PIN, actor="test", reason="mission critical"))
+    pinned = mem.think(ThinkRequest(scope="demo", goal="How should we fix graph recall bug alias?", budget_tokens=700))
+
+    assert old.id in [item.memory.id for item in pinned.memories]
+    assert not any("decay:" in reason for item in pinned.memories if item.memory.id == old.id for reason in item.reasons)
 
 
 def test_think_surfaces_decision_and_open_loop() -> None:
@@ -471,6 +775,52 @@ def test_lesson_card_is_created_and_prioritized_in_prepare() -> None:
     assert "Graph recall failed" in context.workspace.context_packet
 
 
+def test_successful_outcome_boosts_recalled_lesson_utility() -> None:
+    mem = runtime()
+    seed = mem.start_work(WorkStartRequest(scope="repo/engram", goal="Fix graph recall", agent="codex"))
+    mem.record_work_event(
+        WorkEventRequest(
+            session_id=seed.session_id,
+            kind=WorkEventKind.TEST_FAILED,
+            content="Graph recall failed because alias columns collided.",
+            files=["server/engram/recall_service.py"],
+            tests=["tests/test_runtime.py::test_graph"],
+        )
+    )
+    mem.finish_work(
+        WorkFinishRequest(
+            session_id=seed.session_id,
+            outcome="Fixed graph recall by using explicit aliases.",
+            files=["server/engram/recall_service.py"],
+            tests=["tests/test_runtime.py::test_graph"],
+        )
+    )
+    lesson = mem.list_lessons("repo/engram")[0]
+
+    followup = mem.start_work(WorkStartRequest(scope="repo/engram", goal="Fix graph recall again", agent="codex"))
+    mem.prepare_work(
+        WorkPrepareRequest(
+            session_id=followup.session_id,
+            scope="repo/engram",
+            goal="Fix graph recall alias collision",
+            files=["server/engram/recall_service.py"],
+        )
+    )
+    mem.finish_work(
+        WorkFinishRequest(
+            session_id=followup.session_id,
+            outcome="Used the prior alias lesson and tests passed.",
+            files=["server/engram/recall_service.py"],
+            tests=["tests/test_runtime.py::test_graph"],
+        )
+    )
+    boosted = mem.get_lesson(lesson.id)
+
+    assert boosted is not None
+    assert boosted.utility_score > 0
+    assert boosted.last_feedback_at is not None
+
+
 def test_inbox_quarantines_and_approves_raw_memory() -> None:
     mem = runtime()
     mem.observe(ObservedEvent(scope="demo", kind="assistant", actor="assistant", content="Maybe FragileIdea exists."))
@@ -514,6 +864,57 @@ def test_eval_setup_and_replay_surfaces() -> None:
     assert "CLAUDE.md" in setup.target_files
     assert replay["events"]
     assert replayed["events_replayed"] >= 1
+
+
+def test_onboarding_fragility_and_lesson_pack_surfaces(tmp_path) -> None:
+    mem = runtime()
+    started = mem.start_work(WorkStartRequest(scope="repo/engram", goal="Fix fragile recall", agent="codex"))
+    mem.record_work_event(
+        WorkEventRequest(
+            session_id=started.session_id,
+            kind=WorkEventKind.TEST_FAILED,
+            content="Recall service failed because FTS rows were stale.",
+            files=["server/engram/recall_service.py"],
+            commands=["uv run pytest -q"],
+            tests=["tests/test_runtime.py::test_recall"],
+        )
+    )
+    mem.record_work_event(
+        WorkEventRequest(
+            session_id=started.session_id,
+            kind=WorkEventKind.APPROACH_REJECTED,
+            content="Do not fix stale FTS by indexing source code.",
+            files=["server/engram/recall_service.py"],
+        )
+    )
+    mem.finish_work(
+        WorkFinishRequest(
+            session_id=started.session_id,
+            outcome="Fixed stale FTS by rebuilding active memory rows.",
+            files=["server/engram/recall_service.py"],
+            tests=["tests/test_runtime.py::test_recall"],
+        )
+    )
+
+    onboarding = mem.onboarding_packet(OnboardingRequest(scope="repo/engram", limit=5))
+    fragility = mem.fragility_report(FragilityRequest(scope="repo/engram", file="server/engram/recall_service.py"))
+
+    assert onboarding.lessons
+    assert "uv run pytest -q" in onboarding.useful_commands
+    assert fragility.items
+    assert fragility.items[0].file == "server/engram/recall_service.py"
+    assert fragility.items[0].lessons
+
+    pack_path = tmp_path / "lessons.engram.json"
+    pack = mem.export_lesson_pack(LessonPackExportRequest(scope="repo/engram", output=str(pack_path)))
+    imported = mem.import_lesson_pack(LessonPackImportRequest(path=str(pack_path), scope="repo/other"))
+
+    assert pack_path.exists()
+    assert pack.lessons
+    assert imported.imported == len(pack.lessons)
+    assert imported.status == "raw"
+    assert mem.list_lessons("repo/other", status="raw")
+    assert not mem.list_lessons("repo/other", status="active")
 
 
 def test_setup_plan_includes_policy_mode_and_hook_commands() -> None:
@@ -1343,6 +1744,8 @@ def test_mcp_work_schemas_include_metadata_fields() -> None:
     assert "metadata" in by_name["engram_start"]["inputSchema"]["properties"]
     assert "metadata" in by_name["engram_record"]["inputSchema"]["properties"]
     assert "metadata" in by_name["engram_finish"]["inputSchema"]["properties"]
+    assert "provider_profile" in by_name["engram_think"]["inputSchema"]["properties"]
+    assert "baseline_tokens" in by_name["engram_prepare"]["inputSchema"]["properties"]
 
 
 def test_integrity_verify_detects_and_repairs_fts_drift() -> None:

@@ -3,6 +3,9 @@
 Engram should not compete as a generic memory SDK. The sharper product is a local
 anti-repeat brain for coding agents.
 
+Status: beta / work in progress. The runtime is release-gated as a local
+single-user tool, but the API, adapters, and packaging remain pre-1.0 surfaces.
+
 ## Differentiation
 
 ```mermaid
@@ -59,6 +62,38 @@ flowchart LR
   "what code should I read?"; Engram answers "what should the agent remember before
   it acts?"
 
+## Sourced Market Facts
+
+Checked on 2026-05-28 from primary project pages and papers:
+
+- [Mem0](https://github.com/mem0ai/mem0) positions itself as a universal memory
+  layer for AI agents, ships open-source and hosted paths, and documents SDK,
+  CLI, MCP/agent, cloud, and self-hosted usage. The Mem0 paper reports lower
+  p95 latency and more than 90% token-cost savings versus full-context methods
+  on long-dialogue memory evaluations:
+  [arXiv:2504.19413](https://arxiv.org/abs/2504.19413).
+- [Graphiti](https://github.com/getzep/graphiti) is Zep's open-source temporal
+  context graph engine. Its core model is entities, facts/relationships with
+  temporal validity windows, episodes/provenance, and custom ontology types.
+  Zep's paper reports temporal-knowledge-graph memory gains on DMR and
+  LongMemEval-style enterprise memory tasks:
+  [arXiv:2501.13956](https://arxiv.org/abs/2501.13956).
+- [Letta Code](https://docs.letta.com/letta-code/memory) is a memory-first
+  coding-agent runtime. Its docs describe durable agent memory, self-edited
+  memory, `/remember`, `/doctor`, MemFS, and periodic sleep-time reflection
+  subagents.
+- [AgentMemory](https://github.com/rohitg00/agentmemory) is a direct
+  coding-agent memory entrant with hook/MCP/REST positioning, broad agent
+  compatibility, benchmark claims, and a "remember everything" product story.
+- [MCP server-memory](https://github.com/modelcontextprotocol/servers/tree/main/src/memory)
+  is the official/reference-style local knowledge-graph memory server, built
+  around entities, relations, observations, search, and graph reads.
+
+These facts make Engram's positioning constraint clear: it should not claim to
+be the best general memory platform. It should claim the narrower thing it is
+built and tested for: governed anti-repeat engineering memory that reduces
+context waste for coding agents without indexing source code.
+
 ## Policy Layer
 
 Engram now has optional policy modes:
@@ -96,3 +131,31 @@ Lesson Cards tied to proof tests, audit/replay, policy modes, and no code
 indexing in one local runtime. That can be a killer workflow for users whose
 main pain is agents repeating engineering mistakes; it is not trying to beat
 general memory SaaS, code search, or full agent runtimes on their own terrain.
+
+The market gap is proof, not another feature list. Engram can already compare
+itself against `full-history`, `no-memory`, optional Mem0, and any competitor
+that implements the subprocess adapter protocol. The first named result is now
+checked in at `benchmarks/results/mem0-smoke-local/results.json`: Engram scores
+`1.0` and local raw Mem0 scores `0.9` on the committed anti-repeat smoke
+dataset. That supports the narrow Lesson Card claim, not a broad claim against
+hosted Mem0, Mem0 with LLM extraction, Zep, AgentMemory, or Letta. The strongest
+launch path remains one published anti-repeat dataset, one external result file
+per competitor, and one short demo where Engram prevents a repeat coding-agent
+failure without indexing the repository.
+
+## Current v0.10 Proof Boundary
+
+Engram now has a stronger local proof loop than it had during the early audits:
+91 tests pass, the release gate builds Python and npm artifacts, anti-repeat
+score is `1.0` on the committed smoke dataset, and the LongMemEval-style adapter
+reports `recall_at_5=1.0` on the tiny fixture. This is enough to claim the local
+anti-repeat workflow is functional and regression-gated.
+
+It is enough to claim Engram beats local raw Mem0 on this one checked-in
+anti-repeat smoke run by preserving the rejected-approach signal. It is still
+not enough to claim Engram beats Mem0 generally, or Zep, AgentMemory, or Letta,
+without generated results on the same dataset. Engram's killer feature is
+narrower and defensible now: governed Lesson Cards with proof tests, evidence
+gates, lifecycle/audit, decay, outcome weighting, provider-independent context
+metering, onboarding, fragility, lesson packs, and benchmark adapters, all
+without indexing the codebase.

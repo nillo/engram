@@ -9,8 +9,10 @@ from pathlib import Path
 from typing import Any
 
 from .branding import DEFAULT_DB_PATH
+from .common import now
 from .models import (
     MemoryPolicyMode,
+    ProviderProfile,
     SleepRequest,
     WorkEventKind,
     WorkEventRequest,
@@ -28,10 +30,11 @@ class HookAdapter:
         self,
         db_path: str | Path = DEFAULT_DB_PATH,
         policy_mode: MemoryPolicyMode | str = MemoryPolicyMode.ASSIST,
+        emit_context: bool = True,
     ) -> None:
         self.runtime = MemoryRuntime(db_path)
-        self.session_file = Path(".engram/hook_sessions.json")
         self.policy_mode = MemoryPolicyMode(policy_mode)
+        self.emit_context = emit_context
 
     def run(self, event: str, agent: str, payload: dict[str, Any]) -> int:
         if self.policy_mode == MemoryPolicyMode.OFF:
@@ -57,13 +60,31 @@ class HookAdapter:
         start = self.runtime.start_work(WorkStartRequest(goal=prompt or "Agent session", scope=scope, agent=agent))
         self._remember_session(session_key, start.session_id)
         context = self.runtime.prepare_work(
-            WorkPrepareRequest(goal=prompt or "Prepare engineering context", scope=scope, budget_tokens=1200)
+            WorkPrepareRequest(
+                goal=prompt or "Prepare engineering context",
+                scope=scope,
+                budget_tokens=1200,
+                provider_profile=self._provider_profile(agent),
+            )
         )
-        print(context.workspace.context_packet)
-        if context.warnings:
-            print("\n# Engram Warnings")
-            for warning in context.warnings[:6]:
-                print(f"- [{warning.type.value} id={warning.id}] {warning.content}")
+        if self.emit_context:
+            print(context.workspace.context_packet)
+            if context.workspace.context_stats:
+                stats = context.workspace.context_stats
+                savings = (
+                    f", savings={stats.estimated_context_savings_percent:.2f}%"
+                    if stats.estimated_context_savings_percent is not None
+                    else ", savings=unavailable"
+                )
+                print(
+                    f"Engram context stats: ~{stats.packet_tokens_estimated} tokens "
+                    f"({stats.token_estimation_source.value}, {stats.savings_confidence.value}{savings})",
+                    file=sys.stderr,
+                )
+            if context.warnings:
+                print("\n# Engram Warnings")
+                for warning in context.warnings[:6]:
+                    print(f"- [{warning.type.value} id={warning.id}] {warning.content}")
         return 0
 
     def _tool_event(self, event: str, agent: str, scope: str, payload: dict[str, Any]) -> int:
@@ -120,6 +141,18 @@ class HookAdapter:
             )
         return 0
 
+    def _provider_profile(self, agent: str) -> ProviderProfile:
+        normalized = agent.lower()
+        if "claude" in normalized:
+            return ProviderProfile.CLAUDE
+        if "codex" in normalized:
+            return ProviderProfile.CODEX
+        if "cline" in normalized:
+            return ProviderProfile.CLINE
+        if "opencode" in normalized:
+            return ProviderProfile.OPENCODE
+        return ProviderProfile.GENERIC
+
     def _policy_violation(self, message: str) -> int:
         print(f"# Engram Policy Violation\n{message}", file=sys.stderr)
         return 2
@@ -139,21 +172,20 @@ class HookAdapter:
         return str(self._first(payload, ["session_id", "conversation_id", "task_id"]) or "default")
 
     def _remember_session(self, key: str, session_id: str) -> None:
-        self.session_file.parent.mkdir(parents=True, exist_ok=True)
-        data = self._read_sessions()
-        data[key] = session_id
-        self.session_file.write_text(json.dumps(data, indent=2), encoding="utf-8")
+        self.runtime.db.execute(
+            """
+            INSERT INTO hook_sessions(session_key, session_id, updated_at)
+            VALUES (?, ?, ?)
+            ON CONFLICT(session_key) DO UPDATE SET
+              session_id = excluded.session_id,
+              updated_at = excluded.updated_at
+            """,
+            (key, session_id, now()),
+        )
 
     def _load_session(self, key: str) -> str | None:
-        return self._read_sessions().get(key)
-
-    def _read_sessions(self) -> dict[str, str]:
-        if not self.session_file.exists():
-            return {}
-        try:
-            return json.loads(self.session_file.read_text(encoding="utf-8"))
-        except json.JSONDecodeError:
-            return {}
+        rows = self.runtime.db.query("SELECT session_id FROM hook_sessions WHERE session_key = ?", (key,))
+        return str(rows[0]["session_id"]) if rows else None
 
     def _summarize_tool(self, tool_name: str, tool_input: Any, tool_response: Any) -> str:
         input_text = self._clip(json.dumps(tool_input, sort_keys=True, default=str), 700)

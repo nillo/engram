@@ -1,6 +1,6 @@
 {
   "name": "@proofofwork/engram",
-  "version": "0.8.0",
+  "version": "0.10.0",
   "description": "Local anti-repeat brain for coding agents.",
   "type": "module",
   "bin": {

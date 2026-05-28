@@ -46,6 +46,10 @@ class MemoryRuntime:
     def link_worker(self):
         return self.context.link_worker
 
+    @property
+    def context_meter(self):
+        return self.context.context_meter
+
     def _build_method_map(self) -> dict[str, Any]:
         out: dict[str, Any] = {}
         for service in self.services.values():

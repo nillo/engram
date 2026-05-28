@@ -9,9 +9,15 @@ from typing import Any, Callable
 from pydantic import BaseModel, ConfigDict, Field
 
 from .models import (
+    BenchmarkAntiRepeatRequest,
+    BenchmarkCompareRequest,
+    BenchmarkLongMemEvalRequest,
     BenchmarkRunRequest,
     EventKind,
     EvalRunRequest,
+    FragilityRequest,
+    LessonPackExportRequest,
+    LessonPackImportRequest,
     MemoryFeedbackRequest,
     MemoryFeedbackSignal,
     MemoryIntent,
@@ -21,6 +27,8 @@ from .models import (
     MemoryReviewUpdateRequest,
     MemoryUpdateRequest,
     ObservedEvent,
+    OnboardingRequest,
+    ProviderProfile,
     SetupRequest,
     SleepRequest,
     ThinkRequest,
@@ -147,6 +155,36 @@ def _dispatch(runtime: Any, spec: CommandSpec, payload: dict[str, Any], default_
     return spec.handler(runtime, request)
 
 
+def _run_anti_repeat_benchmark(runtime: Any, request: BenchmarkAntiRepeatRequest) -> Any:
+    from tempfile import TemporaryDirectory
+
+    from .benchmarks import run_anti_repeat_benchmark
+    from .service import MemoryRuntime
+
+    with TemporaryDirectory(prefix="engram-anti-repeat-") as tmp:
+        return run_anti_repeat_benchmark(MemoryRuntime(Path(tmp) / "bench.sqlite3"), request)
+
+
+def _run_longmemeval_benchmark(runtime: Any, request: BenchmarkLongMemEvalRequest) -> Any:
+    from tempfile import TemporaryDirectory
+
+    from .benchmarks import run_longmemeval_benchmark
+    from .service import MemoryRuntime
+
+    with TemporaryDirectory(prefix="engram-longmemeval-") as tmp:
+        return run_longmemeval_benchmark(MemoryRuntime(Path(tmp) / "bench.sqlite3"), request)
+
+
+def _run_compare_benchmark(runtime: Any, request: BenchmarkCompareRequest) -> Any:
+    from tempfile import TemporaryDirectory
+
+    from .benchmarks import run_compare_benchmark
+    from .service import MemoryRuntime
+
+    with TemporaryDirectory(prefix="engram-compare-") as tmp:
+        return run_compare_benchmark(MemoryRuntime(Path(tmp) / "bench.sqlite3"), request)
+
+
 COMMANDS: tuple[CommandSpec, ...] = (
     CommandSpec(
         name="engram_observe",
@@ -172,6 +210,10 @@ COMMANDS: tuple[CommandSpec, ...] = (
             CliArg(("--scope",), {"default": None}),
             CliArg(("--budget",), {"dest": "budget_tokens", "type": int, "default": 900}),
             CliArg(("--intent",), {"choices": [intent.value for intent in MemoryIntent]}),
+            CliArg(("--provider-profile",), {"choices": [profile.value for profile in ProviderProfile], "default": ProviderProfile.GENERIC.value}),
+            CliArg(("--baseline-text",)),
+            CliArg(("--baseline-tokens",), {"type": int}),
+            CliArg(("--hide-context-stats",), {"action": "store_false", "dest": "show_context_stats", "default": True}),
         ),
     ),
     CommandSpec(
@@ -264,6 +306,42 @@ COMMANDS: tuple[CommandSpec, ...] = (
         cli_args=(CliArg(("--scope",), {"default": None}), CliArg(("--status",), {"default": "active"})),
     ),
     CommandSpec(
+        name="engram_lessons_export",
+        description="Export local Lesson Cards as a portable Engram lesson pack.",
+        model=LessonPackExportRequest,
+        handler=lambda runtime, request: runtime.export_lesson_pack(request),
+        cli_path=("lessons", "export"),
+        cli_args=(CliArg(("--scope",), {"default": None}), CliArg(("--output",))),
+    ),
+    CommandSpec(
+        name="engram_lessons_import",
+        description="Import a portable Engram lesson pack into a target scope.",
+        model=LessonPackImportRequest,
+        handler=lambda runtime, request: runtime.import_lesson_pack(request),
+        cli_path=("lessons", "import"),
+        cli_args=(CliArg(("path",)), CliArg(("--scope",), {"default": None}), CliArg(("--trusted",), {"action": "store_true", "default": False})),
+    ),
+    CommandSpec(
+        name="engram_onboard",
+        description="Return a project onboarding packet from Engram experience tags.",
+        model=OnboardingRequest,
+        handler=lambda runtime, request: runtime.onboarding_packet(request),
+        cli_path=("onboard",),
+        cli_args=(
+            CliArg(("--scope",), {"default": None}),
+            CliArg(("--format",), {"choices": ["json", "markdown"], "default": "json"}),
+            CliArg(("--limit",), {"type": int, "default": 8}),
+        ),
+    ),
+    CommandSpec(
+        name="engram_fragility",
+        description="Report files with repeated failures or lessons from Engram experience tags only.",
+        model=FragilityRequest,
+        handler=lambda runtime, request: runtime.fragility_report(request),
+        cli_path=("fragility",),
+        cli_args=(CliArg(("--scope",), {"default": None}), CliArg(("--file",)), CliArg(("--limit",), {"type": int, "default": 10})),
+    ),
+    CommandSpec(
         name="engram_inbox",
         description="List or update pending memory review items.",
         model=InboxCommandRequest,
@@ -298,6 +376,51 @@ COMMANDS: tuple[CommandSpec, ...] = (
         handler=lambda runtime, request: runtime.run_benchmark(request),
         cli_path=("benchmark", "run"),
         cli_args=(CliArg(("--size",), {"type": int, "default": 10_000, "choices": [10_000, 50_000, 100_000]}), CliArg(("--scope",), {"default": "bench"})),
+    ),
+    CommandSpec(
+        name="engram_bench_anti_repeat",
+        description="Run Engram's proof-governed anti-repeat benchmark from JSON/JSONL scenarios.",
+        model=BenchmarkAntiRepeatRequest,
+        handler=_run_anti_repeat_benchmark,
+        cli_path=("bench", "anti-repeat"),
+        cli_args=(
+            CliArg(("--dataset",), {"required": True}),
+            CliArg(("--output",)),
+            CliArg(("--budget",), {"dest": "budget_tokens", "type": int, "default": 1400}),
+        ),
+        mcp=False,
+    ),
+    CommandSpec(
+        name="engram_bench_longmemeval",
+        description="Run a LongMemEval-style retrieval benchmark adapter.",
+        model=BenchmarkLongMemEvalRequest,
+        handler=_run_longmemeval_benchmark,
+        cli_path=("bench", "longmemeval"),
+        cli_args=(
+            CliArg(("--data",), {"required": True}),
+            CliArg(("--output",)),
+            CliArg(("--limit",), {"type": int}),
+            CliArg(("--budget",), {"dest": "budget_tokens", "type": int, "default": 1400}),
+        ),
+        mcp=False,
+    ),
+    CommandSpec(
+        name="engram_bench_compare",
+        description="Run anti-repeat benchmark comparison across Engram and local baselines.",
+        model=BenchmarkCompareRequest,
+        handler=_run_compare_benchmark,
+        cli_path=("bench", "compare"),
+        cli_args=(
+            CliArg(("--system",), {"default": "all"}),
+            CliArg(("--dataset",), {"required": True}),
+            CliArg(("--output",)),
+            CliArg(("--budget",), {"dest": "budget_tokens", "type": int, "default": 1400}),
+            CliArg(("--adapter-name",)),
+            CliArg(("--adapter-command",)),
+            CliArg(("--adapter-config",), {"type": json.loads, "default": {}}),
+            CliArg(("--adapter-timeout",), {"dest": "adapter_timeout_seconds", "type": int, "default": 30}),
+        ),
+        mcp=False,
     ),
     CommandSpec(
         name="engram_setup",
@@ -376,6 +499,10 @@ COMMANDS: tuple[CommandSpec, ...] = (
             CliArg(("--symbol",), {"dest": "symbols", "action": "append", "default": []}),
             CliArg(("--budget",), {"dest": "budget_tokens", "type": int, "default": 1200}),
             CliArg(("--intent",), {"choices": [intent.value for intent in MemoryIntent]}),
+            CliArg(("--provider-profile",), {"choices": [profile.value for profile in ProviderProfile], "default": ProviderProfile.GENERIC.value}),
+            CliArg(("--baseline-text",)),
+            CliArg(("--baseline-tokens",), {"type": int}),
+            CliArg(("--hide-context-stats",), {"action": "store_false", "dest": "show_context_stats", "default": True}),
         ),
     ),
     CommandSpec(
@@ -419,18 +546,30 @@ def build_cli_parser(parser: argparse.ArgumentParser, default_scope: str) -> Non
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("init").set_defaults(_engram_handler="init")
     groups: dict[str, argparse._SubParsersAction] = {}
+    two_level_groups = {spec.cli_path[0] for spec in COMMANDS if spec.cli_path and len(spec.cli_path) == 2}
+    top_level_defaults = {spec.cli_path[0]: spec for spec in COMMANDS if spec.cli_path and len(spec.cli_path) == 1}
+    for group_name in sorted(two_level_groups):
+        group_parser = sub.add_parser(group_name)
+        default_spec = top_level_defaults.get(group_name)
+        if default_spec:
+            for arg in default_spec.cli_args:
+                kwargs = dict(arg.kwargs)
+                if "--scope" in arg.flags and kwargs.get("default") is None:
+                    kwargs["default"] = default_scope
+                group_parser.add_argument(*arg.flags, **kwargs)
+            group_parser.set_defaults(_engram_handler=default_spec.name)
+        groups[group_name] = group_parser.add_subparsers(dest=f"{group_name}_command", required=default_spec is None)
     for spec in COMMANDS:
         if not spec.cli_path:
             continue
         parent = sub
         if len(spec.cli_path) == 2:
             group_name = spec.cli_path[0]
-            if group_name not in groups:
-                group_parser = sub.add_parser(group_name)
-                groups[group_name] = group_parser.add_subparsers(dest=f"{group_name}_command", required=True)
             parent = groups[group_name]
             parser_for_spec = parent.add_parser(spec.cli_path[1])
         else:
+            if spec.cli_path[0] in two_level_groups:
+                continue
             parser_for_spec = parent.add_parser(spec.cli_path[0])
         for arg in spec.cli_args:
             kwargs = dict(arg.kwargs)
@@ -465,6 +604,8 @@ def cli_payload(args: argparse.Namespace) -> dict[str, Any]:
         "replay_command",
         "eval_command",
         "benchmark_command",
+        "bench_command",
+        "lessons_command",
         "work_command",
         "fts_command",
         "integrity_command",

@@ -168,9 +168,10 @@ class LessonService(ContextService):
             INSERT INTO lesson_cards(
               id, scope, failure, trigger, wrong_approach, cause, fix,
               proof_tests_json, warning, files_json, commands_json,
-              source_memory_ids_json, hit_count, status, created_at, updated_at, last_used_at
+                  source_memory_ids_json, hit_count, status, created_at, updated_at, last_used_at,
+                  utility_score, last_feedback_at
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 'active', ?, ?, NULL)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 'active', ?, ?, NULL, 0, NULL)
             """,
             (
                 lesson.id,
@@ -251,7 +252,7 @@ class LessonService(ContextService):
         rows = self.db.query("SELECT * FROM lesson_cards WHERE scope = ? AND status = 'active'", (scope,))
         files = set(task_state.get("files") or [])
         tests = set(task_state.get("tests") or [])
-        scored: list[tuple[int, LessonCard]] = []
+        scored: list[tuple[float, LessonCard]] = []
         for row in rows:
             lesson = self._lesson_from_row(row)
             score = self._overlap_count(goal, lesson.failure) + self._overlap_count(goal, lesson.warning)
@@ -262,7 +263,14 @@ class LessonService(ContextService):
             if tests & set(lesson.proof_tests):
                 score += 3
             if score > 0:
-                scored.append((score + lesson.hit_count, lesson))
+                decay = self._decay_factor(
+                    lesson.created_at,
+                    lesson.updated_at,
+                    lesson.last_used_at,
+                    lesson.last_feedback_at,
+                    reinforced=lesson.hit_count > 2 or lesson.utility_score > 0.2,
+                )
+                scored.append(((score + lesson.hit_count + (lesson.utility_score * 4)) * (0.8 + (0.2 * decay)), lesson))
         return [lesson for _, lesson in sorted(scored, key=lambda pair: pair[0], reverse=True)[:limit]]
 
 
@@ -325,6 +333,8 @@ class LessonService(ContextService):
             created_at=row["created_at"],
             updated_at=row["updated_at"],
             last_used_at=row["last_used_at"],
+            utility_score=row["utility_score"],
+            last_feedback_at=row["last_feedback_at"],
         )
 
 

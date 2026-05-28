@@ -1,6 +1,19 @@
+```text
+ _____
+| ____|_ __   __ _ _ __ __ _ _ __ ___
+|  _| | '_ \ / _` | '__/ _` | '_ ` _ \
+| |___| | | | (_| | | | (_| | | | | | |
+|_____|_| |_|\__, |_|  \__,_|_| |_| |_|
+             |___/
+```
+
 # Engram
 
 Package name: `@proofofwork/engram`
+
+**Status: beta / work in progress.** Engram is usable as a local-first
+single-user coding-agent memory runtime and is release-gated, but it is still
+pre-1.0. Treat the API, benchmark adapters, and packaging as evolving surfaces.
 
 Engram is a local-first cognitive memory runtime for black-box LLM coding
 agents.
@@ -16,6 +29,11 @@ does the reasoning and code generation, but Engram handles the memory discipline
 that a stateless model does not have: what to write down, what needs review,
 what was already disproven, what should be recalled now, and what should stay
 out of the prompt.
+
+The end goal is not "memory" as a feature. The end goal is more efficient coding
+agents: fewer repeated mistakes, less repeated explanation, less context
+resending, and smaller prompts that still carry the engineering experience that
+matters.
 
 ## Why It Exists
 
@@ -33,15 +51,26 @@ This makes Engram useful when you want an agent to remember:
 - whether a memory came from the user, a tool, an outcome, or an agent inference
 - weak inferred memories that should be reviewed before active recall
 
+That means Engram is not trying to answer "what code exists in this repository?"
+It is trying to answer "what should the agent know before it acts, so it avoids
+burning tokens and time on a failure path we already proved?"
+
 ## Factual Sales Points
 
 - **No full-context resend required:** Engram compiles bounded task packets from
   stored memories, lessons, and warnings.
+- **Context savings without provider APIs:** Engram reports packet size, selected
+  memories, dropped memories, and estimated savings for Claude Code, Codex,
+  Cline, OpenCode, OpenAI, and generic callers. Savings percentages are shown
+  only when Engram has an observed or caller-provided baseline.
 - **No source-code indexing:** file paths, symbols, commands, and tests are
   memory tags only. This keeps Engram separate from code retrieval products.
 - **Anti-repeat by design:** Lesson Cards store failure -> trigger -> wrong
   approach -> fix -> proof test, then rank above generic memories during coding
   work.
+- **Learns from outcomes:** recall applies time decay and outcome-weighted
+  reinforcement, so fresh and proven lessons earn attention while stale generic
+  memories fade unless pinned.
 - **Evidence-aware recall:** memories are labeled as user-stated,
   tool-observed, agent-inferred, test-proven, outcome-confirmed, or
   system-configured.
@@ -51,9 +80,21 @@ This makes Engram useful when you want an agent to remember:
   contradicted, archived, pinned, and audited.
 - **Agent-ready integration:** Engram exposes a REST API, Python CLI, global npm
   wrapper, MCP server, and hook adapter.
+- **Onboarding and fragility:** `engram onboard` and `engram fragility` surface
+  what tends to go wrong in a repo or file without indexing source code.
+- **Portable lessons:** Lesson packs export/import durable anti-repeat knowledge
+  across machines or projects.
 - **Smoke score plus evals:** `scripts/live_score.py` runs a temp-database smoke
-  scenario, while `engram eval run` reports precision, stale suppression, decoy
-  contamination, token reduction, and lesson recall metrics.
+  scenario, while `engram eval run` and `engram bench ...` report precision,
+  stale suppression, decoy contamination, token reduction, lesson recall, and
+  anti-repeat benchmark metrics.
+- **Benchmark adapters:** compare Engram against local baselines, Mem0, or any
+  subprocess-based competitor adapter on the same anti-repeat dataset.
+- **Release-gated heavy local proof:** the release gate covers unit/integration
+  tests, live score, integrity checks, artifact hygiene, MCP initialization,
+  package install smoke tests, a 10k benchmark, and a 100k-memory stress gate
+  with drift cycles, concurrent hooks, repeated sleep/consolidation, and final
+  integrity verification.
 
 ## How It Works
 
@@ -69,7 +110,9 @@ Engram runs a write, manage, read loop around coding-agent work:
 4. **Manage:** duplicates reinforce existing memories, stale records are
    archived or superseded, FTS rows stay synchronized, and link inference builds
    a small associative graph between related memories.
-5. **Read:** before the next agent step, Engram activates only the relevant
+5. **Meter:** Engram estimates packet tokens locally and labels savings as
+   measured, estimated, or unavailable depending on the available baseline.
+6. **Read:** before the next agent step, Engram activates only the relevant
    lessons, failures, warnings, decisions, files, symbols, commands, and proof
    tests for the current goal.
 
@@ -96,16 +139,75 @@ Engram stores engineering experience with provenance and lifecycle controls.
 - **No code-index dependency:** Engram can remember "last time this test failed,
   this fix worked" without pre-indexing the repository.
 
+## Market Context
+
+The memory-agent market is crowded, and Engram should be judged by its narrow
+mission rather than by generic memory-platform claims.
+
+- [Mem0](https://github.com/mem0ai/mem0) is a broad universal memory layer with
+  open-source and hosted paths, SDKs, MCP/agent integrations, and published
+  benchmark claims. Its paper reports lower latency and token cost versus
+  full-context methods on long-dialogue memory tasks:
+  [arXiv:2504.19413](https://arxiv.org/abs/2504.19413).
+- [Zep / Graphiti](https://github.com/getzep/graphiti) focuses on temporal
+  context graphs: evolving entities, facts, relationships, provenance episodes,
+  and temporal validity windows. Zep's paper frames this as a temporal knowledge
+  graph architecture for agent memory:
+  [arXiv:2501.13956](https://arxiv.org/abs/2501.13956).
+- [Letta Code](https://docs.letta.com/letta-code/memory) is a memory-first agent
+  runtime. It keeps durable agent memory, supports self-editing memory, and can
+  launch sleep-time reflection subagents.
+- [AgentMemory](https://github.com/rohitg00/agentmemory) is a direct coding-agent
+  memory competitor with hooks, MCP, benchmark claims, and broad agent support.
+- [MCP server-memory](https://github.com/modelcontextprotocol/servers/tree/main/src/memory)
+  is the simple reference-style knowledge-graph memory server many MCP users can
+  reach for by default.
+
+Engram's wedge is different: local, governed, anti-repeat engineering memory for
+black-box coding agents. It stores the work experience around failures,
+decisions, rejected approaches, proof tests, and outcomes. It deliberately does
+not index the codebase and does not ask users to adopt a full agent runtime.
+
+## Claim Boundary
+
+What Engram can claim today:
+
+- It is a beta local-first coding-agent memory runtime with REST, CLI, MCP,
+  hooks, a TypeScript client, an inspector, and reproducible release gates.
+- It reduces prompt bloat by sending bounded working-memory packets instead of
+  replaying whole chat history when a baseline is available.
+- It has a differentiated Lesson Card primitive: failure, trigger, wrong
+  approach, fix, proof test, source tags, evidence, and lifecycle.
+- It is regression-gated with `91` passing tests, live score `100 / 124`,
+  anti-repeat score `1.0` on the committed smoke dataset, LongMemEval-style
+  tiny-fixture recall, a 100k-memory stress gate, gitleaks, wheel/npm smoke
+  installs, and MCP initialization.
+- On the checked-in local raw Mem0 smoke comparison, Engram scores `1.0` and
+  local raw Mem0 scores `0.9` for Engram's anti-repeat dataset because Engram
+  preserves the rejected-approach signal.
+
+What Engram should not claim yet:
+
+- Not "better than Mem0/Zep/Letta/AgentMemory" broadly. Those products solve
+  wider or different problems and publish their own benchmark surfaces.
+- Not a hosted/team memory platform.
+- Not a codebase indexer or replacement for RepoRecall, Cursor, Continue, Aider
+  maps, or Sourcegraph-style code search.
+- Not a learned neural memory controller. Engram uses deterministic lifecycle,
+  decay, outcome weighting, and audit, not model-weight training.
+
 Current verification target:
 
 ```bash
 uv run pytest -q
 uv run python scripts/live_score.py
+uv run python scripts/stress_gate.py
 uv run python scripts/release_gate.py
 ```
 
-Current local evidence after the pass-5 closure: `72 passed`, live score
-`100 / 124`, and release gate passed. Treat `live_score.py` as a release smoke
+Current local evidence for v0.10: `91 passed`, live score `100 / 124`, anti-repeat
+benchmark score `1.0`, LongMemEval-style `recall_at_5=1.0`, production stress
+gate passed, and release gate passed. Treat `live_score.py` as a release smoke
 test plus eval sanity check, not a scientific benchmark against other memory
 systems.
 
@@ -122,20 +224,75 @@ flowchart LR
   Gate --> Inbox[(Memory Inbox)]
   Active --> Links[(Associative Links)]
   Services --> Lessons[(Lesson Cards)]
+  Services --> Feedback[(Outcome Feedback)]
+  Services --> Packs[(Lesson Packs)]
+  Services --> Onboard[Onboarding + Fragility]
   Services --> ErrorBook[(Error Book)]
   Services --> Audit[(Mutation Audit)]
   Services --> Replay[(Replay + Eval Fixtures)]
+  Services --> Bench[Benchmark Adapter Registry]
   Links --> Recall[Activation + Ranking]
   Lessons --> Recall
   ErrorBook --> Recall
+  Recall --> Meter[Context Meter]
   Audit --> Integrity[Integrity Checks]
   Replay --> Integrity
-  Recall --> Packet[Bounded Working-Memory Packet]
+  Bench --> Local[Engram / Full History / No Memory]
+  Bench --> Mem0[Mem0 Adapter]
+  Bench --> External[Subprocess Adapter]
+  Local --> Reports[Normalized Benchmark Reports]
+  Mem0 --> Reports
+  External --> Reports
+  Feedback --> Recall
+  Packs --> Lessons
+  Onboard --> Packet
+  Meter --> Stats[Context Stats]
+  Meter --> Packet[Bounded Working-Memory Packet]
+  Stats --> Reports
   Packet --> Agent
 ```
 
 Engram sits in front of the LLM. The model remains a black box; Engram manages
 what remembered experience should be visible for the next step.
+
+## Context Efficiency
+
+Engram does not require Claude, Codex, Cline, OpenCode, or any model provider to
+return token usage. It measures the packet it creates, estimates tokens with a
+provider profile, and returns structured `context_stats` beside the packet:
+
+- `packet_chars`, `packet_bytes`, and `packet_tokens_estimated`
+- `selected_memory_count`, `dropped_low_roi_count`, and `abstained`
+- `baseline_tokens_estimated` and `estimated_context_savings_percent` when a
+  baseline is known
+- `token_estimation_source`: `profile_estimate` or `char_fallback` unless a
+  future integration supplies provider-reported usage
+- `savings_confidence`: `measured`, `estimated`, or `unavailable`
+
+The stats are metadata, not prompt content. Hook mode writes the packet to the
+agent and logs the estimate outside the injected prompt; CLI, REST, MCP, and the
+TypeScript client receive the same `context_stats` object.
+
+```bash
+engram think "What should the agent avoid repeating?" \
+  --provider-profile claude \
+  --baseline-tokens 9000
+
+engram work prepare "Fix recall regression" \
+  --provider-profile codex \
+  --baseline-text "$(cat /tmp/session-history.txt)"
+```
+
+If no baseline exists, Engram still reports packet size but does not claim
+percentage savings:
+
+```json
+{
+  "packet_tokens_estimated": 420,
+  "estimated_context_savings_percent": null,
+  "savings_confidence": "unavailable"
+}
+```
 
 ## Memory Lifecycle
 
@@ -207,6 +364,8 @@ erDiagram
   MEMORIES ||--o{ MEMORY_MUTATIONS : audits
   MEMORIES ||--o{ MEMORY_INBOX : reviews
   MEMORIES ||--o{ MEMORY_FEEDBACK : receives
+  LESSON_CARDS ||--o{ LESSON_FEEDBACK : receives
+  LESSON_CARDS ||--o{ LESSON_PACKS : exports
   WORK_SESSIONS ||--o{ WORK_EVENTS : contains
   WORK_EVENTS ||--o{ LESSON_CARDS : creates
   RECALL_TRACES ||--o{ WORKSPACES : compiles
@@ -230,6 +389,10 @@ API.
   archived records are preserved with audit history.
 - Intent-aware recall: hooks and tools can request skip, working-only,
   working-and-errors, or full memory packets.
+- Attention decay: stale generic memories lose rank over time; pinned and
+  high-risk safety memories decay conservatively.
+- Outcome-weighting: successful sessions boost the recalled memories and Lesson
+  Cards that helped; harmful/ignored context is demoted.
 - Error Book: prior failures can be returned as structured failure, cause,
   fix, proof-test, warning, and source-id entries.
 
@@ -247,6 +410,12 @@ API.
   lessons, inbox, audit, eval, and packet preview.
 - Integrity: `engram integrity verify` checks FTS drift, orphan links, stale
   inbox items, embedding drift, and missing mutation audit records.
+- Project onboarding: `engram onboard` returns top lessons, warnings, useful
+  commands, fragile files, and ignored approaches for a scope.
+- Fragility heatmap: `engram fragility` ranks files by prior failures, lessons,
+  tests, and related memories using tags from work events.
+- Lesson packs: `engram lessons export/import` moves reviewed Lesson Cards
+  between projects without moving chat logs or source indexes.
 
 ### Local Core Runtime
 
@@ -268,9 +437,12 @@ API.
   errors, corrections, and rejected approaches stay in RAW/Inbox.
 - Cross-process safety: sleep and supersession use SQLite runtime locks in
   addition to in-process locks.
+- Production stress proof: `scripts/stress_gate.py` verifies a 100k-memory
+  local store, repeated lifecycle drift checks, concurrent hook writes, repeated
+  sleep/consolidation cycles, and final global integrity.
 - Release proof: `engram release check` runs the release gate, including strict
-  doctor, 10k benchmark, Python wheel smoke, npm smoke, TypeScript build, and
-  MCP initialize.
+  doctor, 10k benchmark, production stress gate, Python wheel smoke, npm smoke,
+  TypeScript build, and MCP initialize.
 - Inspector triage: the HTML inspector can approve, reject, or archive Memory
   Inbox items.
 
@@ -284,8 +456,16 @@ API.
   of substring-based.
 - Decision extraction: casual wording like "I decided to take a break" no
   longer becomes an active engineering decision.
-- Current proof: `72` pytest tests pass, `scripts/live_score.py` reports
-  `100 / 124`, and `scripts/release_gate.py` passes locally.
+- Learning core: recall-time decay, outcome-weighted lesson utility, onboarding,
+  fragility reports, and lesson pack import/export are covered by tests.
+- Context metering: provider-independent packet stats and baseline-aware savings
+  estimates are returned out of band for Claude, Codex, Cline, OpenCode, OpenAI,
+  MCP, CLI, REST, and TS clients.
+- Production hardening: bearer auth, CORS allowlists, rate limits, request-size
+  limits, liveness/readiness endpoints, no-store security headers, and artifact
+  content checks are release-gated.
+- Current proof: `91` pytest tests pass, `scripts/live_score.py` reports
+  `100 / 124`, benchmark gates pass, and `scripts/release_gate.py` passes locally.
 
 ## Quick Start
 
@@ -340,6 +520,10 @@ uv run engram observe "User prefers concise engineering plans" --scope demo
 uv run engram observe "Maybe FragileIdea exists." --scope demo --kind assistant --actor assistant
 uv run engram think "How should I answer this user?" --scope demo
 uv run engram lessons --scope demo
+uv run engram onboard --scope repo/engram
+uv run engram fragility --scope repo/engram --file server/engram/recall_service.py
+uv run engram lessons export --scope repo/engram --output lessons.engram.json
+uv run engram lessons import lessons.engram.json --scope repo/other
 uv run engram error-book --scope demo
 uv run engram error-book --scope demo --mode structured
 uv run engram inbox --scope demo
@@ -392,6 +576,10 @@ lesson, warning, source tags, and proof context.
   contradict a memory.
 - `GET /v1/audit`: inspect memory mutation history.
 - `GET /v1/lessons`: inspect anti-repeat Lesson Cards.
+- `POST /v1/lessons/export`: export a portable Lesson Card pack.
+- `POST /v1/lessons/import`: import a Lesson Card pack as raw or trusted lessons.
+- `GET /v1/onboard`: compile project onboarding memory for a scope.
+- `GET /v1/fragility`: rank fragile files from experience tags.
 - `GET /v1/inbox`: inspect pending memory-review items.
 - `PATCH /v1/inbox/{id}`: approve, reject, or archive review items.
 - `POST /v1/evals/run`: run local Proof Mode metrics.
@@ -433,8 +621,16 @@ MCP tools:
 - `engram_trace`
 - `engram_error_book`
 - `engram_lessons`
+- `engram_lessons_export`
+- `engram_lessons_import`
+- `engram_onboard`
+- `engram_fragility`
 - `engram_inbox`
 - `engram_eval_summary`
+- `engram_benchmark`
+- `engram_bench_anti_repeat`
+- `engram_bench_longmemeval`
+- `engram_bench_compare`
 - `engram_setup`
 
 ## Hooks
@@ -484,6 +680,75 @@ Example shape:
 }
 ```
 
+## Benchmarks
+
+`live_score.py` is a smoke gate. For benchmark claims, use the dedicated bench
+commands:
+
+```bash
+uv run engram bench anti-repeat \
+  --dataset benchmarks/datasets/smoke/anti_repeat.jsonl \
+  --output /tmp/engram-anti-repeat
+
+uv run engram bench longmemeval \
+  --data benchmarks/datasets/smoke/longmemeval_tiny.jsonl \
+  --output /tmp/engram-longmemeval
+```
+
+The anti-repeat benchmark is Engram-native: it measures whether a second agent
+task recalls the prior failure, rejected approach, proof test, source tags, and
+fix from an earlier work session. The LongMemEval adapter reports external
+retrieval metrics such as `recall_at_5`, `mrr`, `precision_at_k`, abstention,
+knowledge-update accuracy, latency, and context savings.
+
+Use `engram bench compare --system all --dataset ...` to compare Engram against
+two local baselines: `full-history` and `no-memory`. Do not publish external
+competitor numbers until that competitor is wired through the same adapter and
+the generated `results.json` is checked in or attached to the release.
+
+See `docs/benchmarks.md` for dataset formats, metrics, reporting rules, and the
+market-proof checklist that separates usable claims from claims that still need
+external adapters.
+
+### Benchmark Adapters
+
+```bash
+uv run engram bench compare \
+  --system engram,mem0 \
+  --dataset benchmarks/datasets/smoke/anti_repeat.jsonl
+
+uv run engram bench compare \
+  --system engram,external \
+  --adapter-name reporecall \
+  --adapter-command "uv run python adapters/reporecall_adapter.py" \
+  --dataset benchmarks/datasets/smoke/anti_repeat.jsonl
+```
+
+Adapters are for benchmarking only. They do not change Engram recall and they do
+not add code indexing. Engram sends the same dataset to each adapter, receives a
+normalized packet per scenario, and scores every system with the same evaluator.
+Mem0 is optional and only required when `--system mem0` is selected. The generic
+subprocess adapter accepts JSON on stdin and returns JSON on stdout, which makes
+future Zep, AgentMemory, RepoRecall, or custom comparisons possible without
+adding those products to Engram core.
+
+Install named adapter dependencies with:
+
+```bash
+uv sync --extra adapters
+```
+
+Current checked-in Mem0 smoke result:
+
+- `benchmarks/results/mem0-smoke-local/results.json`
+- Engram anti-repeat score: `1.0`
+- local raw Mem0 anti-repeat score: `0.9`
+- measured gap: Engram recalls rejected approaches from Lesson Cards; the local
+  raw Mem0 run does not
+
+This is a narrow anti-repeat smoke result, not a broad claim against hosted Mem0
+or Mem0 with an LLM extraction policy.
+
 ## Positioning
 
 Engram is deliberately narrow.
@@ -519,6 +784,7 @@ npm --prefix packages/ts-client run build
 cd packages/cli && npm pack --dry-run
 uv run python scripts/live_score.py
 uv run engram integrity verify
+uv run python scripts/stress_gate.py
 uv run python scripts/release_gate.py
 ```
 

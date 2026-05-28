@@ -98,6 +98,28 @@ class MemoryPolicyMode(StrEnum):
     ENFORCE = "enforce"
 
 
+class ProviderProfile(StrEnum):
+    CLAUDE = "claude"
+    CODEX = "codex"
+    CLINE = "cline"
+    OPENCODE = "opencode"
+    OPENAI = "openai"
+    GENERIC = "generic"
+
+
+class TokenEstimationSource(StrEnum):
+    PROVIDER_REPORTED = "provider_reported"
+    LOCAL_TOKENIZER = "local_tokenizer"
+    PROFILE_ESTIMATE = "profile_estimate"
+    CHAR_FALLBACK = "char_fallback"
+
+
+class SavingsConfidence(StrEnum):
+    MEASURED = "measured"
+    ESTIMATED = "estimated"
+    UNAVAILABLE = "unavailable"
+
+
 class MemoryFeedbackSignal(StrEnum):
     HELPFUL = "helpful"
     USED = "used"
@@ -168,12 +190,31 @@ class ThinkRequest(BaseModel):
     budget_tokens: int = Field(default=900, ge=100, le=8000)
     task_state: dict[str, Any] = Field(default_factory=dict)
     intent: MemoryIntent | None = None
+    provider_profile: ProviderProfile = ProviderProfile.GENERIC
+    baseline_text: str | None = None
+    baseline_tokens: int | None = Field(default=None, ge=1)
+    show_context_stats: bool = True
 
 
 class RecallCandidate(BaseModel):
     memory: MemoryRecord
     score: float
     reasons: list[str]
+
+
+class ContextStats(BaseModel):
+    provider_profile: ProviderProfile = ProviderProfile.GENERIC
+    packet_chars: int
+    packet_bytes: int
+    packet_tokens_estimated: int
+    budget_tokens: int
+    baseline_tokens_estimated: int | None = None
+    estimated_context_savings_percent: float | None = None
+    token_estimation_source: TokenEstimationSource
+    savings_confidence: SavingsConfidence
+    selected_memory_count: int = 0
+    dropped_low_roi_count: int = 0
+    abstained: bool = False
 
 
 class Workspace(BaseModel):
@@ -184,6 +225,7 @@ class Workspace(BaseModel):
     context_packet: str
     memories: list[RecallCandidate]
     trace_id: str
+    context_stats: ContextStats | None = None
 
 
 class CommitRequest(BaseModel):
@@ -245,6 +287,10 @@ class WorkPrepareRequest(BaseModel):
     symbols: list[str] = Field(default_factory=list)
     budget_tokens: int = Field(default=1200, ge=100, le=8000)
     intent: MemoryIntent | None = None
+    provider_profile: ProviderProfile = ProviderProfile.GENERIC
+    baseline_text: str | None = None
+    baseline_tokens: int | None = Field(default=None, ge=1)
+    show_context_stats: bool = True
 
 
 class WorkContext(BaseModel):
@@ -325,6 +371,73 @@ class LessonCard(BaseModel):
     created_at: str
     updated_at: str
     last_used_at: str | None = None
+    utility_score: float = 0.0
+    last_feedback_at: str | None = None
+
+
+class FragilityItem(BaseModel):
+    file: str
+    score: float
+    memories: list[str] = Field(default_factory=list)
+    lessons: list[str] = Field(default_factory=list)
+    failures: list[str] = Field(default_factory=list)
+    tests: list[str] = Field(default_factory=list)
+    last_seen_at: str | None = None
+
+
+class FragilityReport(BaseModel):
+    scope: str
+    file: str | None = None
+    items: list[FragilityItem] = Field(default_factory=list)
+
+
+class OnboardingPacket(BaseModel):
+    scope: str
+    lessons: list[LessonCard] = Field(default_factory=list)
+    recurring_failures: list[MemoryRecord] = Field(default_factory=list)
+    fragile_files: list[FragilityItem] = Field(default_factory=list)
+    useful_commands: list[str] = Field(default_factory=list)
+    useful_tests: list[str] = Field(default_factory=list)
+    open_loops: list[MemoryRecord] = Field(default_factory=list)
+    rejected_approaches: list[MemoryRecord] = Field(default_factory=list)
+
+
+class LessonPackExportRequest(BaseModel):
+    scope: str = "global"
+    output: str | None = None
+
+
+class LessonPackImportRequest(BaseModel):
+    path: str
+    scope: str = "global"
+    trusted: bool = False
+
+
+class LessonPack(BaseModel):
+    schema_version: int = 1
+    product: str = "Engram"
+    source_scope: str
+    created_at: str
+    lessons: list[LessonCard] = Field(default_factory=list)
+
+
+class LessonPackImportResult(BaseModel):
+    scope: str
+    imported: int
+    status: str
+    lesson_ids: list[str] = Field(default_factory=list)
+
+
+class OnboardingRequest(BaseModel):
+    scope: str = "global"
+    format: str = "json"
+    limit: int = Field(default=8, ge=1, le=50)
+
+
+class FragilityRequest(BaseModel):
+    scope: str = "global"
+    file: str | None = None
+    limit: int = Field(default=10, ge=1, le=50)
 
 
 class MemoryReviewAction(StrEnum):
@@ -381,6 +494,47 @@ class BenchmarkRun(BaseModel):
     think_seconds: float
     selected: int
     packet_chars: int
+
+
+class BenchmarkAntiRepeatRequest(BaseModel):
+    dataset: str = Field(min_length=1)
+    output: str | None = None
+    budget_tokens: int = Field(default=1400, ge=100, le=8000)
+
+
+class BenchmarkLongMemEvalRequest(BaseModel):
+    data: str = Field(min_length=1)
+    output: str | None = None
+    limit: int | None = Field(default=None, ge=1)
+    budget_tokens: int = Field(default=1400, ge=100, le=8000)
+
+
+class BenchmarkCompareRequest(BaseModel):
+    system: str = "all"
+    dataset: str = Field(min_length=1)
+    output: str | None = None
+    budget_tokens: int = Field(default=1400, ge=100, le=8000)
+    adapter_name: str | None = None
+    adapter_command: str | None = None
+    adapter_config: dict[str, Any] = Field(default_factory=dict)
+    adapter_timeout_seconds: int = Field(default=30, ge=1, le=600)
+
+
+class BenchmarkCaseResult(BaseModel):
+    scenario_id: str
+    passed: bool
+    metrics: dict[str, float] = Field(default_factory=dict)
+    details: dict[str, Any] = Field(default_factory=dict)
+
+
+class BenchmarkSuiteRun(BaseModel):
+    name: str
+    system: str = "engram"
+    cases: int
+    metrics: dict[str, float]
+    case_results: list[BenchmarkCaseResult]
+    report_md: str
+    config: dict[str, Any] = Field(default_factory=dict)
 
 
 class SetupRequest(BaseModel):

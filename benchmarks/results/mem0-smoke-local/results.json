@@ -1,0 +1,270 @@
+{
+  "name": "anti-repeat-compare",
+  "system": "engram,mem0",
+  "cases": 6,
+  "metrics": {
+    "engram.pass_rate": 1.0,
+    "engram.lesson_recall_rate": 1.0,
+    "engram.expected_phrase_recall_rate": 1.0,
+    "engram.anti_repeat_rate": 1.0,
+    "engram.proof_test_recall_rate": 1.0,
+    "engram.rejected_approach_recall_rate": 1.0,
+    "engram.lesson_field_recall_rate": 1.0,
+    "engram.source_tag_recall_rate": 1.0,
+    "engram.context_savings_vs_full_history": 0.0,
+    "engram.latency_p50_ms": 19.742,
+    "engram.latency_p95_ms": 39.614,
+    "engram.engram_anti_repeat_score": 1.0,
+    "mem0.pass_rate": 1.0,
+    "mem0.lesson_recall_rate": 1.0,
+    "mem0.expected_phrase_recall_rate": 1.0,
+    "mem0.anti_repeat_rate": 1.0,
+    "mem0.proof_test_recall_rate": 1.0,
+    "mem0.rejected_approach_recall_rate": 0.0,
+    "mem0.lesson_field_recall_rate": 1.0,
+    "mem0.source_tag_recall_rate": 1.0,
+    "mem0.context_savings_vs_full_history": 0.008633,
+    "mem0.latency_p50_ms": 7.22,
+    "mem0.latency_p95_ms": 9.926,
+    "mem0.engram_anti_repeat_score": 0.9
+  },
+  "case_results": [
+    {
+      "scenario_id": "engram:sql-alias-recall",
+      "passed": true,
+      "metrics": {
+        "lesson_recall": 1.0,
+        "expected_phrase_recall": 1.0,
+        "forbidden_suppression": 1.0,
+        "proof_test_recall": 1.0,
+        "source_tag_recall": 1.0,
+        "rejected_approach_recall": 1.0,
+        "lesson_field_recall": 1.0,
+        "anti_repeat_score": 1.0,
+        "context_savings_vs_full_history": 0.0
+      },
+      "details": {
+        "trace_id": "trc_586932a7e9e146cf",
+        "selected_memory_ids": [
+          "mem_4e4a4fe915f2479e",
+          "mem_976a2fb6c356461b",
+          "mem_41fc5f69b8d34c50",
+          "mem_cb6ba561fc0a4fa9",
+          "mem_542dabb0a9d1470e",
+          "mem_217b82dcc46048ee",
+          "mem_1047ac6a00ab4ef0",
+          "mem_178bb7561e0b47f3",
+          "mem_d4bab441f2214124",
+          "mem_eb8e09fd15ae46e7",
+          "mem_2ac00caf264e4d31",
+          "mem_0b085615f455448a"
+        ],
+        "system": "engram",
+        "packet_tokens": 820,
+        "raw_history_tokens": 207,
+        "token_estimation_source": "char_fallback",
+        "savings_confidence": "estimated",
+        "context_stats": {
+          "provider_profile": "generic",
+          "packet_chars": 3280,
+          "packet_bytes": 3280,
+          "packet_tokens_estimated": 820,
+          "budget_tokens": 1400,
+          "baseline_tokens_estimated": 207,
+          "estimated_context_savings_percent": 0.0,
+          "token_estimation_source": "char_fallback",
+          "savings_confidence": "estimated",
+          "selected_memory_count": 12,
+          "dropped_low_roi_count": 12,
+          "abstained": false
+        }
+      }
+    },
+    {
+      "scenario_id": "engram:hook-session-state",
+      "passed": true,
+      "metrics": {
+        "lesson_recall": 1.0,
+        "expected_phrase_recall": 1.0,
+        "forbidden_suppression": 1.0,
+        "proof_test_recall": 1.0,
+        "source_tag_recall": 1.0,
+        "rejected_approach_recall": 1.0,
+        "lesson_field_recall": 1.0,
+        "anti_repeat_score": 1.0,
+        "context_savings_vs_full_history": 0.0
+      },
+      "details": {
+        "trace_id": "trc_bbaed72098d34707",
+        "selected_memory_ids": [
+          "mem_964bb3c1c1404dc2",
+          "mem_1e8200fdf48a4829",
+          "mem_386a23bbcf564d26",
+          "mem_f9ce2268c2c649bb",
+          "mem_0dd042bcda4f40da",
+          "mem_8d77b002df9141ae",
+          "mem_ff9308a475d54c12",
+          "mem_690ed10912c842b3"
+        ],
+        "system": "engram",
+        "packet_tokens": 728,
+        "raw_history_tokens": 193,
+        "token_estimation_source": "char_fallback",
+        "savings_confidence": "estimated",
+        "context_stats": {
+          "provider_profile": "generic",
+          "packet_chars": 2910,
+          "packet_bytes": 2910,
+          "packet_tokens_estimated": 728,
+          "budget_tokens": 1400,
+          "baseline_tokens_estimated": 193,
+          "estimated_context_savings_percent": 0.0,
+          "token_estimation_source": "char_fallback",
+          "savings_confidence": "estimated",
+          "selected_memory_count": 8,
+          "dropped_low_roi_count": 12,
+          "abstained": false
+        }
+      }
+    },
+    {
+      "scenario_id": "engram:fts-lifecycle-sync",
+      "passed": true,
+      "metrics": {
+        "lesson_recall": 1.0,
+        "expected_phrase_recall": 1.0,
+        "forbidden_suppression": 1.0,
+        "proof_test_recall": 1.0,
+        "source_tag_recall": 1.0,
+        "rejected_approach_recall": 1.0,
+        "lesson_field_recall": 1.0,
+        "anti_repeat_score": 1.0,
+        "context_savings_vs_full_history": 0.0
+      },
+      "details": {
+        "trace_id": "trc_d5d6d754db83485a",
+        "selected_memory_ids": [
+          "mem_a123c36b41e24af3",
+          "mem_660e9b6ccfe74a9b",
+          "mem_3e22b4a4d67c4837",
+          "mem_babbd2dce78b490a",
+          "mem_dcbce767a0f44bf7",
+          "mem_a4babbea04ca40eb",
+          "mem_e4a087d5df624d47",
+          "mem_4f6775587c4f492f",
+          "mem_6125a50b3c2944b5"
+        ],
+        "system": "engram",
+        "packet_tokens": 738,
+        "raw_history_tokens": 176,
+        "token_estimation_source": "char_fallback",
+        "savings_confidence": "estimated",
+        "context_stats": {
+          "provider_profile": "generic",
+          "packet_chars": 2951,
+          "packet_bytes": 2951,
+          "packet_tokens_estimated": 738,
+          "budget_tokens": 1400,
+          "baseline_tokens_estimated": 176,
+          "estimated_context_savings_percent": 0.0,
+          "token_estimation_source": "char_fallback",
+          "savings_confidence": "estimated",
+          "selected_memory_count": 9,
+          "dropped_low_roi_count": 12,
+          "abstained": false
+        }
+      }
+    },
+    {
+      "scenario_id": "mem0:sql-alias-recall",
+      "passed": true,
+      "metrics": {
+        "lesson_recall": 1.0,
+        "expected_phrase_recall": 1.0,
+        "forbidden_suppression": 1.0,
+        "proof_test_recall": 1.0,
+        "source_tag_recall": 1.0,
+        "rejected_approach_recall": 0.0,
+        "lesson_field_recall": 1.0,
+        "anti_repeat_score": 0.9,
+        "context_savings_vs_full_history": 0.014499999999999999
+      },
+      "details": {
+        "trace_id": null,
+        "selected_memory_ids": [],
+        "system": "mem0",
+        "packet_tokens": 204,
+        "raw_history_tokens": 207,
+        "token_estimation_source": "char_fallback",
+        "savings_confidence": "estimated",
+        "adapter_name": "mem0",
+        "retrieved": 12
+      }
+    },
+    {
+      "scenario_id": "mem0:hook-session-state",
+      "passed": true,
+      "metrics": {
+        "lesson_recall": 1.0,
+        "expected_phrase_recall": 1.0,
+        "forbidden_suppression": 1.0,
+        "proof_test_recall": 1.0,
+        "source_tag_recall": 1.0,
+        "rejected_approach_recall": 0.0,
+        "lesson_field_recall": 1.0,
+        "anti_repeat_score": 0.9,
+        "context_savings_vs_full_history": 0.0
+      },
+      "details": {
+        "trace_id": null,
+        "selected_memory_ids": [],
+        "system": "mem0",
+        "packet_tokens": 203,
+        "raw_history_tokens": 193,
+        "token_estimation_source": "char_fallback",
+        "savings_confidence": "estimated",
+        "adapter_name": "mem0",
+        "retrieved": 12
+      }
+    },
+    {
+      "scenario_id": "mem0:fts-lifecycle-sync",
+      "passed": true,
+      "metrics": {
+        "lesson_recall": 1.0,
+        "expected_phrase_recall": 1.0,
+        "forbidden_suppression": 1.0,
+        "proof_test_recall": 1.0,
+        "source_tag_recall": 1.0,
+        "rejected_approach_recall": 0.0,
+        "lesson_field_recall": 1.0,
+        "anti_repeat_score": 0.9,
+        "context_savings_vs_full_history": 0.011399999999999999
+      },
+      "details": {
+        "trace_id": null,
+        "selected_memory_ids": [],
+        "system": "mem0",
+        "packet_tokens": 174,
+        "raw_history_tokens": 176,
+        "token_estimation_source": "char_fallback",
+        "savings_confidence": "estimated",
+        "adapter_name": "mem0",
+        "retrieved": 11
+      }
+    }
+  ],
+  "report_md": "# Engram Benchmark: anti-repeat-compare\n\n- system: `engram,mem0`\n- cases: `6`\n- engram_version: `0.10.0`\n- git_commit: `54cdb99`\n- dataset_hash: `7d8f8343fee71c8aa07fe9f04f17adf871198e7395deb7506803bbd211b2f59d`\n\n## Metrics\n\n- `engram.pass_rate`: `1.0`\n- `engram.lesson_recall_rate`: `1.0`\n- `engram.expected_phrase_recall_rate`: `1.0`\n- `engram.anti_repeat_rate`: `1.0`\n- `engram.proof_test_recall_rate`: `1.0`\n- `engram.rejected_approach_recall_rate`: `1.0`\n- `engram.lesson_field_recall_rate`: `1.0`\n- `engram.source_tag_recall_rate`: `1.0`\n- `engram.context_savings_vs_full_history`: `0.0`\n- `engram.latency_p50_ms`: `19.742`\n- `engram.latency_p95_ms`: `39.614`\n- `engram.engram_anti_repeat_score`: `1.0`\n- `mem0.pass_rate`: `1.0`\n- `mem0.lesson_recall_rate`: `1.0`\n- `mem0.expected_phrase_recall_rate`: `1.0`\n- `mem0.anti_repeat_rate`: `1.0`\n- `mem0.proof_test_recall_rate`: `1.0`\n- `mem0.rejected_approach_recall_rate`: `0.0`\n- `mem0.lesson_field_recall_rate`: `1.0`\n- `mem0.source_tag_recall_rate`: `1.0`\n- `mem0.context_savings_vs_full_history`: `0.008633`\n- `mem0.latency_p50_ms`: `7.22`\n- `mem0.latency_p95_ms`: `9.926`\n- `mem0.engram_anti_repeat_score`: `0.9`\n\n## Cases\n\n- `engram:sql-alias-recall`: PASS\n- `engram:hook-session-state`: PASS\n- `engram:fts-lifecycle-sync`: PASS\n- `mem0:sql-alias-recall`: PASS\n- `mem0:hook-session-state`: PASS\n- `mem0:fts-lifecycle-sync`: PASS\n",
+  "config": {
+    "dataset": "benchmarks/datasets/smoke/anti_repeat.jsonl",
+    "dataset_hash": "7d8f8343fee71c8aa07fe9f04f17adf871198e7395deb7506803bbd211b2f59d",
+    "budget_tokens": 1400,
+    "engram_version": "0.10.0",
+    "git_commit": "54cdb99",
+    "systems": [
+      "engram",
+      "mem0"
+    ],
+    "created_at": "2026-05-28T00:43:41.083593+00:00"
+  }
+}

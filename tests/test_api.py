@@ -119,6 +119,19 @@ def test_api_lessons_inbox_eval_setup_and_replay(monkeypatch, tmp_path) -> None:
     lessons = client.get("/v1/lessons", params={"scope": "repo/engram"})
     assert lessons.status_code == 200
     assert lessons.json()
+    onboard = client.get("/v1/onboard", params={"scope": "repo/engram"})
+    assert onboard.status_code == 200
+    assert onboard.json()["lessons"]
+    fragility = client.get("/v1/fragility", params={"scope": "repo/engram", "file": "server/engram/hook_adapter.py"})
+    assert fragility.status_code == 200
+    assert fragility.json()["items"]
+    exported = client.post("/v1/lessons/export", json={"scope": "repo/engram"})
+    assert exported.status_code == 200
+    pack_path = tmp_path / "api-lessons.engram.json"
+    pack_path.write_text(exported.text, encoding="utf-8")
+    imported = client.post("/v1/lessons/import", json={"scope": "repo/imported", "path": str(pack_path)})
+    assert imported.status_code == 200
+    assert imported.json()["status"] == "raw"
 
     observed = client.post(
         "/v1/observe",
@@ -180,6 +193,13 @@ def test_api_hardening_auth_rate_limit_cors_and_setup_gate(monkeypatch, tmp_path
     monkeypatch.delenv("ENGRAM_TRUSTED_SETUP", raising=False)
     client = TestClient(create_app())
 
+    health = client.get("/health")
+    assert health.status_code == 200
+    assert health.json()["status"] == "ok"
+
+    ready_without_token = client.get("/ready")
+    assert ready_without_token.status_code == 401
+
     preflight = client.options(
         "/v1/observe",
         headers={
@@ -218,6 +238,22 @@ def test_api_hardening_auth_rate_limit_cors_and_setup_gate(monkeypatch, tmp_path
     )
     assert blocked_setup.status_code == 403
     assert not (tmp_path / "AGENTS.md").exists()
+
+
+def test_api_ready_and_security_headers(monkeypatch, tmp_path) -> None:
+    monkeypatch.setenv("ENGRAM_DB_PATH", str(tmp_path / "engram.sqlite3"))
+    monkeypatch.setenv("ENGRAM_API_TOKEN", "secret")
+    monkeypatch.setenv("ENGRAM_RATE_LIMIT_PER_MINUTE", "0")
+    client = TestClient(create_app())
+
+    ready = client.get("/ready", headers={"authorization": "Bearer secret"})
+
+    assert ready.status_code == 200
+    body = ready.json()
+    assert body["status"] == "ok"
+    assert body["integrity"] == "ok"
+    assert ready.headers["x-content-type-options"] == "nosniff"
+    assert ready.headers["cache-control"] == "no-store"
 
 
 def test_api_trusted_setup_rejects_target_outside_allowed_roots(monkeypatch, tmp_path) -> None:

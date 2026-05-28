@@ -116,7 +116,7 @@ class RecallService(ContextService):
             utility_boost = max(-0.12, min(0.16, memory.utility_score * 0.16))
             evidence_boost = self._evidence_boost(memory.evidence_class)
             fts_boost = 0.12 if memory.id in fts_ids else 0
-            score = (
+            raw_score = (
                 (embedding_score * 0.36)
                 + (lexical_score * 0.3)
                 + (memory.importance * 0.13)
@@ -128,6 +128,24 @@ class RecallService(ContextService):
                 + evidence_boost
                 + fts_boost
             )
+            decay = self._decay_factor(
+                memory.created_at,
+                memory.updated_at,
+                memory.last_used_at,
+                memory.last_feedback_at,
+                reinforced=memory.status == LifecycleState.REINFORCED.value or memory.reinforced_count > 0 or memory.utility_score > 0.2,
+                pinned=memory.pinned,
+            )
+            if memory.type in {
+                MemoryType.WARNING,
+                MemoryType.USER_CORRECTION,
+                MemoryType.REJECTED_APPROACH,
+                MemoryType.ERROR,
+            }:
+                decay_multiplier = 0.75 + (0.25 * decay)
+            else:
+                decay_multiplier = 0.45 + (0.55 * decay)
+            score = raw_score * decay_multiplier
             reasons = []
             if embedding_score > 0.2:
                 reasons.append(f"embedding:{embedding_score:.2f}")
@@ -143,6 +161,8 @@ class RecallService(ContextService):
                 reasons.append("reinforced")
             if memory.utility_score != 0:
                 reasons.append(f"utility:{memory.utility_score:.2f}")
+            if decay < 0.98:
+                reasons.append(f"decay:{decay:.2f}")
             if type_boost:
                 reasons.append(f"type:{memory.type.value}")
             has_direct_signal = (
@@ -205,14 +225,24 @@ class RecallService(ContextService):
         selected: list[RecallCandidate] = []
         budget = request.budget_tokens
         used = self._estimate_tokens("\n\n".join(sections))
+        selected_lessons = self._select_lessons(request.scope, request.goal, request.task_state, limit=6)
+        lesson_source_ids = {memory_id for lesson in selected_lessons for memory_id in lesson.source_memory_ids}
+        lesson_files = {file for lesson in selected_lessons for file in lesson.files}
+        lesson_tests = {test for lesson in selected_lessons for test in lesson.proof_tests}
         lesson_lines = []
-        lesson_header_tokens = self._estimate_tokens("# Lessons\n") if self._select_lessons(request.scope, request.goal, request.task_state, limit=1) else 0
+        lesson_header_tokens = self._estimate_tokens("# Lessons\n") if selected_lessons else 0
         if lesson_header_tokens:
             used += lesson_header_tokens
-        for lesson in self._select_lessons(request.scope, request.goal, request.task_state, limit=6):
+        for lesson in selected_lessons:
             line = f"- [lesson id={lesson.id} hits={lesson.hit_count}] {lesson.warning or lesson.failure}"
+            if lesson.wrong_approach:
+                line += f" Avoid: {lesson.wrong_approach}"
             if lesson.fix:
                 line += f" Fix: {lesson.fix}"
+            if lesson.proof_tests:
+                line += f" Tests: {', '.join(lesson.proof_tests[:2])}"
+            if lesson.files:
+                line += f" Files: {', '.join(lesson.files[:2])}"
             line_tokens = self._estimate_tokens(line)
             if used + line_tokens > budget:
                 continue
@@ -243,8 +273,37 @@ class RecallService(ContextService):
         ]
         memory_lines = []
         memory_header_charged = False
+        memory_line_count = 0
         for memory_type in order:
             for candidate in grouped.get(memory_type, [])[:8]:
+                memory = candidate.memory
+                memory_files = set(memory.metadata.get("files", []))
+                memory_tests = set(memory.metadata.get("tests", []))
+                if memory.type == MemoryType.FILE:
+                    memory_files.add(memory.content)
+                    if path := memory.metadata.get("path"):
+                        memory_files.add(str(path))
+                if memory.type == MemoryType.TEST:
+                    memory_tests.add(memory.content)
+                    if test := memory.metadata.get("test"):
+                        memory_tests.add(str(test))
+                covered_by_lesson = (
+                    memory.id in lesson_source_ids
+                    or bool(memory_files & lesson_files)
+                    or bool(memory_tests & lesson_tests)
+                )
+                if covered_by_lesson and memory.type in {
+                    MemoryType.WARNING,
+                    MemoryType.ERROR,
+                    MemoryType.REJECTED_APPROACH,
+                    MemoryType.FIX,
+                    MemoryType.TEST,
+                    MemoryType.FILE,
+                    MemoryType.EPISODE,
+                }:
+                    continue
+                if memory_line_count >= 12:
+                    break
                 line = (
                     f"- [{candidate.memory.type.value} evidence={candidate.memory.evidence_class.value} "
                     f"state={candidate.memory.status} score={candidate.score:.2f} id={candidate.memory.id}] "
@@ -259,6 +318,9 @@ class RecallService(ContextService):
                 selected.append(candidate)
                 used += line_tokens
                 memory_header_charged = True
+                memory_line_count += 1
+            if memory_line_count >= 12:
+                break
         if memory_lines:
             sections.append("# Active Memories\n" + "\n".join(memory_lines))
         instruction = "# Instruction\nUse active memories only when relevant. Treat warnings, user corrections, rejected approaches, and prior failures as pre-action safety signals. If memories conflict, prefer superseding decisions and explicit contradictions over older episodes."
