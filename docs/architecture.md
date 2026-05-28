@@ -264,7 +264,7 @@ uv run python scripts/stress_gate.py
 uv run python scripts/release_gate.py
 ```
 
-Latest recorded results: `91 passed`, live score `100 / 124`, anti-repeat
+Latest recorded results: `92 passed`, live score `100 / 124`, anti-repeat
 benchmark score `1.0`, LongMemEval-style `recall_at_5=1.0`, 100k production
 stress gate passed, and release gate passed. Remaining risks are external product risks: npm scope access,
 name/trademark collision checks, and validation with users outside the original

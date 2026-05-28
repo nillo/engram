@@ -12,7 +12,7 @@ with users outside the original development loop.
 Latest local verification:
 
 ```bash
-uv run pytest -q                 # 91 passed
+uv run pytest -q                 # 92 passed
 uv run python scripts/live_score.py  # score 100 / 124
 uv run engram bench anti-repeat --dataset benchmarks/datasets/smoke/anti_repeat.jsonl # score 1.0
 uv run engram bench longmemeval --data benchmarks/datasets/smoke/longmemeval_tiny.jsonl # recall_at_5 1.0
@@ -53,7 +53,7 @@ uv run python scripts/release_gate.py # passed
 - Pass-3 type-based admission bypass: covered. Agent-inferred decisions, warnings, errors, corrections, and rejected approaches stay RAW/Inbox.
 - Duplicate RAW-to-ACTIVE FTS drift: covered. Duplicate reinforcement syncs FTS after status changes.
 - Cross-process sleep/supersession semantics: covered for local SQLite by runtime lock rows with TTL.
-- Graph link inference write-path contention: covered. Observe/work writes schedule bounded link inference as a post-commit background task, and recall drains pending link jobs before packet assembly.
+- Graph link inference write-path contention: covered. Observe/work writes schedule bounded link inference as a post-commit background task, and recall drains completed link jobs before packet assembly while continuing safely if background link inference is still pending under load.
 - Setup arbitrary target writes: covered. Trusted setup validates `target_dir` against configured workspace/config roots.
 - Lesson provenance contamination: covered. Recent lesson updates require strong content overlap, content-plus-artifact agreement, or both file and test artifacts before merging sources.
 - Pass-5 decoy/lesson metric cleanup: covered. Eval decoys use explicit eval labels and relevance predicates instead of lesson-token overlap.

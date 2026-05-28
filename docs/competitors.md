@@ -146,7 +146,7 @@ failure without indexing the repository.
 ## Current v0.10 Proof Boundary
 
 Engram now has a stronger local proof loop than it had during the early audits:
-91 tests pass, the release gate builds Python and npm artifacts, anti-repeat
+92 tests pass, the release gate builds Python and npm artifacts, anti-repeat
 score is `1.0` on the committed smoke dataset, and the LongMemEval-style adapter
 reports `recall_at_5=1.0` on the tiny fixture. This is enough to claim the local
 anti-repeat workflow is functional and regression-gated.

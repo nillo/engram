@@ -22,7 +22,7 @@ uv run python scripts/release_gate.py
 uv run engram release check
 ```
 
-Latest local verification: `uv run pytest -q` reported `91 passed`,
+Latest local verification: `uv run pytest -q` reported `92 passed`,
 `scripts/live_score.py` reported `score: 100 / 124`, anti-repeat benchmark
 reported score `1.0`, LongMemEval-style retrieval reported `recall_at_5=1.0`,
 and the release gate passed.

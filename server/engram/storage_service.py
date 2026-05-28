@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import re
 from collections import defaultdict
+from concurrent.futures import TimeoutError as FutureTimeoutError
 from pathlib import Path
 from typing import Any
 from datetime import UTC, datetime, timedelta
@@ -235,7 +236,17 @@ class StorageService(ContextService):
             if not futures:
                 return
             for future in futures:
-                future.result(timeout=timeout)
+                try:
+                    future.result(timeout=timeout)
+                except FutureTimeoutError:
+                    self._record_diagnostic(
+                        "link_inference_pending",
+                        "background link inference did not finish before recall timeout",
+                        {"pending_jobs": len(futures), "timeout_seconds": timeout},
+                    )
+                    with self.context.link_futures_lock:
+                        self.context.link_futures = [item for item in self.context.link_futures if not item.done()]
+                    return
             with self.context.link_futures_lock:
                 self.context.link_futures = [item for item in self.context.link_futures if not item.done()]
 

@@ -638,6 +638,24 @@ def test_observe_defers_graph_link_inference_until_after_commit() -> None:
     assert elapsed < 0.15
 
 
+def test_link_task_timeout_does_not_break_recall() -> None:
+    mem = runtime()
+    future = mem.context.link_executor.submit(time.sleep, 0.05)
+    with mem.context.link_futures_lock:
+        mem.context.link_futures.append(future)
+
+    mem.drain_link_tasks(timeout=0.001)
+
+    with mem.context.link_futures_lock:
+        assert mem.context.link_futures
+
+    time.sleep(0.06)
+    mem.drain_link_tasks(timeout=0.001)
+
+    with mem.context.link_futures_lock:
+        assert mem.context.link_futures == []
+
+
 def test_sleep_archives_duplicates() -> None:
     mem = runtime()
     for _ in range(3):

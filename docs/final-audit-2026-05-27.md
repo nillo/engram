@@ -37,7 +37,7 @@ Engram remains intentionally scoped as an engineering experience memory layer, n
 
 ## Verification
 
-- `uv run pytest -q` -> 91 passed.
+- `uv run pytest -q` -> 92 passed.
 - `uv run python scripts/live_score.py` -> score 100, earned 124 / total 124.
 - `uv run engram bench anti-repeat --dataset benchmarks/datasets/smoke/anti_repeat.jsonl` -> score 1.0.
 - `uv run engram bench longmemeval --data benchmarks/datasets/smoke/longmemeval_tiny.jsonl` -> recall_at_5 1.0.

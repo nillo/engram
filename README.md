@@ -178,7 +178,7 @@ What Engram can claim today:
   replaying whole chat history when a baseline is available.
 - It has a differentiated Lesson Card primitive: failure, trigger, wrong
   approach, fix, proof test, source tags, evidence, and lifecycle.
-- It is regression-gated with `91` passing tests, live score `100 / 124`,
+- It is regression-gated with `92` passing tests, live score `100 / 124`,
   anti-repeat score `1.0` on the committed smoke dataset, LongMemEval-style
   tiny-fixture recall, a 100k-memory stress gate, gitleaks, wheel/npm smoke
   installs, and MCP initialization.
@@ -205,7 +205,7 @@ uv run python scripts/stress_gate.py
 uv run python scripts/release_gate.py
 ```
 
-Current local evidence for v0.10: `91 passed`, live score `100 / 124`, anti-repeat
+Current local evidence for v0.10: `92 passed`, live score `100 / 124`, anti-repeat
 benchmark score `1.0`, LongMemEval-style `recall_at_5=1.0`, production stress
 gate passed, and release gate passed. Treat `live_score.py` as a release smoke
 test plus eval sanity check, not a scientific benchmark against other memory
@@ -451,7 +451,8 @@ API.
 - Schema registry: CLI argparse and MCP tool schemas are generated from one
   Pydantic-backed command registry.
 - Post-commit graph work: bounded link inference runs after the write
-  transaction and recall drains pending link jobs before packet assembly.
+  transaction and recall drains completed link jobs before packet assembly while
+  continuing safely if background link inference is still pending under load.
 - Eval hygiene: lesson/stale/decoy metrics are ID- and relevance-based instead
   of substring-based.
 - Decision extraction: casual wording like "I decided to take a break" no
@@ -464,7 +465,7 @@ API.
 - Production hardening: bearer auth, CORS allowlists, rate limits, request-size
   limits, liveness/readiness endpoints, no-store security headers, and artifact
   content checks are release-gated.
-- Current proof: `91` pytest tests pass, `scripts/live_score.py` reports
+- Current proof: `92` pytest tests pass, `scripts/live_score.py` reports
   `100 / 124`, benchmark gates pass, and `scripts/release_gate.py` passes locally.
 
 ## Quick Start
