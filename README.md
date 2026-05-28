@@ -354,6 +354,147 @@ sequenceDiagram
 This is the core behavior Engram is built to protect: the next agent should not
 walk into a known failure loop if the system already saw the mistake and fix.
 
+## Full Toolcall Workflow
+
+The consume side is explicit. `engram_prepare` and `engram_think` are the calls
+that read Engram and return a bounded context packet. The other calls either
+write new experience, inspect specific records, or close the feedback loop so
+future recall gets better.
+
+The direction labels below describe the agent workflow. Some consume calls still
+write runtime metadata internally, such as recall traces, compiled workspace
+records, memory use counts, and Lesson Card hit counts.
+
+```mermaid
+flowchart TD
+  A[Start task] --> B[READ engram_onboard]
+  B --> C[READ engram_lessons + engram_error_book]
+  C --> D[READ engram_prepare]
+  D --> E[Agent reads returned context_packet]
+  E --> F[WRITE engram_start]
+  F --> G{Work loop}
+  G --> H[WRITE engram_record]
+  G --> I[READ engram_think on scope pivot]
+  G --> J[READ engram_inspect / audit / inbox]
+  G --> K[WRITE engram_feedback for used or bad recalled memory]
+  H --> G
+  I --> G
+  J --> G
+  K --> G
+  G --> L[WRITE engram_finish]
+  L --> M[BOTH engram_sleep consolidation]
+```
+
+| Step | Agent direction | MCP tool | CLI equivalent | When to call it | What the agent consumes or writes |
+| --- | --- | --- | --- | --- | --- |
+| 1 | Read | `engram_onboard` | `engram onboard --scope <scope>` | Once at the start of a repo session or when entering an unfamiliar scope. | Reads a small orientation packet: lessons, recurring failures, fragile files, useful commands, open loops, and rejected approaches. |
+| 2 | Read | `engram_lessons` | `engram lessons --scope <scope>` | Before touching an area that may have prior failure history. | Reads anti-repeat Lesson Cards: failure, trigger, wrong approach, fix, proof tests, and source tags. |
+| 3 | Read | `engram_error_book` | `engram error-book --scope <scope> --mode structured` | Before retrying a known-fragile area or debugging a repeated failure. | Reads structured prior failures, warnings, rejected approaches, and user corrections. |
+| 4 | Read | `engram_fragility` | `engram fragility --scope <scope> --file <path>` | Before editing a file that might have burned previous sessions. | Reads file-scoped experience tags; Engram does not index source code. |
+| 5 | Read, main consume point | `engram_prepare` | `engram work prepare "<goal>" --scope <scope> --file <path> --symbol <symbol>` | Before non-trivial coding work. Pass known files, symbols, budget, intent, provider profile, baseline text/tokens, and `session_id` if a durable session already exists. | Returns `workspace.context_packet`, selected memory metadata, `warnings`, `error_book`, `trace_id`, and `context_stats`. This is the normal replacement for filling the prompt with full chat or broad docs. |
+| 6 | Write | `engram_start` | `engram work start "<goal>" --scope <scope> --agent <agent>` | When the task becomes a durable implementation or debugging session. | Writes a work session and returns `session_id`; carry it through later work calls. |
+| 7 | Write | `engram_record` | `engram work record <session_id> <kind> "<content>" ...` | Whenever something meaningful happens: plan, decision, rejected approach, failed command, passing test, user correction, referenced file, or open loop. | Writes event evidence, source tags, extracted memories, Lesson Card candidates, Error Book inputs, and audit records. Use `kind="note"` for uncertain agent inference so it goes through review. |
+| 8 | Read | `engram_think` | `engram think "<goal>" --scope <scope>` | Mid-flight when the task pivots and you need fresh context without starting another work session. | Returns the same bounded workspace shape as `prepare`, but without attaching it to work-session lifecycle. |
+| 9 | Read | `engram_memories`, `engram_inspect`, `engram_audit`, `engram_trace`, `engram_inbox` | `engram memories`, `engram memory <id>`, `engram audit`, `engram trace <id>`, `engram inbox` | When a recalled memory looks surprising, stale, too weak, or needs provenance review. | Reads the specific record, lifecycle, mutation history, recall trace, or pending review item instead of dumping the whole memory store into context. |
+| 10 | Write | `engram_feedback` | `engram feedback <memory_id> <used|helpful|ignored|harmful>` | After a recalled memory actually shaped the work, or after it was irrelevant or misleading. | Writes utility feedback. `used` and `helpful` promote future recall; `ignored` and `harmful` demote it and leave an audit trail. |
+| 11 | Write | `engram_finish` | `engram work finish <session_id> "<outcome>" --file <path> --test <test>` | Before the agent final response. Include success/failure, files, tests, and remaining risk. | Writes the final outcome and applies outcome feedback to memories and Lesson Cards recalled for the session. |
+| 12 | Both | `engram_sleep` | `engram sleep --scope <scope>` | Periodically, after substantial work or before sharing lesson packs. | Reads recent raw work, consolidates duplicates, updates Error Book/wiki state, and writes lifecycle changes. |
+
+`baseline_text` and `baseline_tokens` matter because they tell Engram what the
+agent already has in context. With a baseline, `engram_prepare` can report
+estimated savings and avoid returning redundant memory. Without one, Engram
+still returns a bounded packet and marks savings confidence as unavailable.
+
+Concrete MCP trace:
+
+```json
+{
+  "tool": "engram_prepare",
+  "arguments": {
+    "goal": "Fix graph recall regression",
+    "scope": "repo/engram",
+    "files": ["server/engram/recall_service.py"],
+    "symbols": ["RecallService._expand_graph"],
+    "budget_tokens": 1500,
+    "intent": "working_and_errors",
+    "provider_profile": "codex",
+    "baseline_tokens": 9000,
+    "show_context_stats": true
+  }
+}
+```
+
+The agent reads only the returned packet fields it needs:
+
+```json
+{
+  "workspace": {
+    "id": "wrk_...",
+    "context_packet": "# Goal\nFix graph recall regression\n\n# Memories\n...",
+    "memories": [{"id": "mem_...", "content": "Prior fix ..."}],
+    "trace_id": "trc_...",
+    "context_stats": {
+      "packet_tokens_estimated": 420,
+      "estimated_context_savings_percent": 95.3
+    }
+  },
+  "warnings": [],
+  "error_book": []
+}
+```
+
+Then the write side starts and records events:
+
+```json
+{"tool": "engram_start", "arguments": {"goal": "Fix graph recall regression", "scope": "repo/engram", "agent": "codex"}}
+
+{"tool": "engram_record", "arguments": {"session_id": "ses_...", "kind": "plan_proposed", "content": "Alias link_type separately from memory type.", "files": ["server/engram/recall_service.py"]}}
+
+{"tool": "engram_record", "arguments": {"session_id": "ses_...", "kind": "approach_rejected", "content": "Do not rename memory.type; it breaks memory extraction semantics.", "files": ["server/engram/recall_service.py"]}}
+
+{"tool": "engram_record", "arguments": {"session_id": "ses_...", "kind": "test_failed", "content": "Graph recall regression reproduced.", "commands": ["uv run pytest tests/test_runtime.py -q"], "tests": ["tests/test_runtime.py"]}}
+
+{"tool": "engram_record", "arguments": {"session_id": "ses_...", "kind": "test_passed", "content": "Regression test passes after link_type alias.", "commands": ["uv run pytest tests/test_runtime.py -q"], "tests": ["tests/test_runtime.py"]}}
+```
+
+If the prepared packet included a memory that mattered, close that loop:
+
+```json
+{
+  "tool": "engram_feedback",
+  "arguments": {
+    "memory_id": "mem_...",
+    "signal": "used",
+    "scope": "repo/engram",
+    "actor": "codex",
+    "reason": "Selected the link_type alias fix from the prepared packet.",
+    "session_id": "ses_...",
+    "workspace_id": "wrk_...",
+    "trace_id": "trc_..."
+  }
+}
+```
+
+Finish the work session:
+
+```json
+{
+  "tool": "engram_finish",
+  "arguments": {
+    "session_id": "ses_...",
+    "outcome": "Fixed graph recall by aliasing link_type separately from memory type.",
+    "success": true,
+    "files": ["server/engram/recall_service.py", "tests/test_runtime.py"],
+    "tests": ["uv run pytest tests/test_runtime.py -q"],
+    "remaining_risk": null
+  }
+}
+```
+
+For the next related task, the agent consumes memory again with
+`engram_prepare` or `engram_think`. It should not replay the full previous
+session unless the user explicitly asks for that transcript.
+
 ## What Engram Stores
 
 ```mermaid
@@ -612,11 +753,13 @@ MCP tools:
 
 - `engram_observe`
 - `engram_think`
+- `engram_feedback`
 - `engram_start`
 - `engram_prepare`
 - `engram_record`
 - `engram_finish`
 - `engram_sleep`
+- `engram_memories`
 - `engram_inspect`
 - `engram_audit`
 - `engram_trace`
@@ -627,11 +770,9 @@ MCP tools:
 - `engram_onboard`
 - `engram_fragility`
 - `engram_inbox`
+- `engram_integrity`
 - `engram_eval_summary`
 - `engram_benchmark`
-- `engram_bench_anti_repeat`
-- `engram_bench_longmemeval`
-- `engram_bench_compare`
 - `engram_setup`
 
 ## Hooks
