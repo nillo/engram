@@ -2,6 +2,7 @@
   "name": "@proofofwork/engram",
   "version": "0.10.1",
   "description": "Local anti-repeat brain for coding agents.",
+  "author": "danillo felixdaal",
   "type": "module",
   "bin": {
     "engram": "bin/engram.js",
