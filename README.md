@@ -9,9 +9,6 @@
 
 # Engram
 
-Package name: `@proofofwork/engram`
-Author: danillo felix
-
 **Status: beta / work in progress.** Engram is usable as a local-first
 single-user coding-agent memory runtime and is release-gated, but it is still
 pre-1.0. Treat the API, benchmark adapters, and packaging as evolving surfaces.
