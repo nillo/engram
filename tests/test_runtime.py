@@ -97,7 +97,7 @@ def test_cli_version_flag(monkeypatch, capsys) -> None:
     except SystemExit as exc:
         assert exc.code == 0
 
-    assert "engram 0.10.1" in capsys.readouterr().out
+    assert "engram 0.11.0" in capsys.readouterr().out
 
 
 def test_runtime_is_split_into_focused_services() -> None:
@@ -1989,3 +1989,242 @@ def test_hook_failure_surfaces_in_next_prepare_packet(tmp_path, monkeypatch, cap
 
     assert "Prior failure" in context.workspace.context_packet
     assert "1 failed, 2 passed" in context.workspace.context_packet
+
+
+def test_hook_drops_read_only_and_routine_tools(tmp_path, monkeypatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    adapter = HookAdapter(":memory:")
+    adapter.run("UserPromptSubmit", "claude-code", {"session_id": "s1", "prompt": "Investigate recall", "cwd": str(tmp_path)})
+    baseline = adapter.runtime.db.query("SELECT COUNT(*) AS c FROM work_events")[0]["c"]
+
+    read_only = [
+        ("Read", {"file_path": "server/engram/db.py"}, {"output": "x" * 400}),
+        ("Grep", {"pattern": "def "}, {"output": "many matches"}),
+        ("Glob", {"pattern": "**/*.py"}, {"output": "a list of files"}),
+        ("LS", {"path": "."}, {"output": "directory listing"}),
+        ("TodoWrite", {"todos": []}, {"output": "ok"}),
+    ]
+    for tool, tool_input, tool_response in read_only:
+        assert adapter.run(
+            "PostToolUse",
+            "claude-code",
+            {"session_id": "s1", "cwd": str(tmp_path), "tool_name": tool, "tool_input": tool_input, "tool_response": tool_response},
+        ) == 0
+
+    # PreToolUse is never captured (no result yet, would double count on PostToolUse).
+    assert adapter.run(
+        "PreToolUse",
+        "claude-code",
+        {"session_id": "s1", "cwd": str(tmp_path), "tool_name": "Edit", "tool_input": {"file_path": "x.py"}},
+    ) == 0
+    # A command that ran clean carries no failure/decision/test signal.
+    assert adapter.run(
+        "PostToolUse",
+        "claude-code",
+        {
+            "session_id": "s1",
+            "cwd": str(tmp_path),
+            "tool_name": "Bash",
+            "tool_input": {"command": "ls -la"},
+            "tool_response": {"output": "total 0", "exit_code": 0},
+        },
+    ) == 0
+
+    after = adapter.runtime.db.query("SELECT COUNT(*) AS c FROM work_events")[0]["c"]
+    assert after == baseline
+
+
+def test_hook_edit_logs_touched_file_without_recall_noise(tmp_path, monkeypatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    adapter = HookAdapter(":memory:")
+    adapter.run("UserPromptSubmit", "claude-code", {"session_id": "s1", "prompt": "Edit the recall module", "cwd": str(tmp_path)})
+
+    assert adapter.run(
+        "PostToolUse",
+        "claude-code",
+        {
+            "session_id": "s1",
+            "cwd": str(tmp_path),
+            "tool_name": "Edit",
+            "tool_input": {"file_path": "server/engram/RecallService.py"},
+            "tool_response": {"output": "EditApplied SomeClassName AnotherToken"},
+        },
+    ) == 0
+
+    # The edit is logged as a work_event with the touched file preserved as metadata...
+    rows = adapter.runtime.db.query("SELECT files_json FROM work_events WHERE kind = 'file_referenced'")
+    assert rows
+    assert "RecallService.py" in rows[0]["files_json"]
+    # ...but it mints no recallable EPISODE/FILE/ENTITY noise from the tool dump.
+    memories = adapter.runtime.list_memories(tmp_path.name, status="all")
+    assert not any(
+        token in memory.content
+        for memory in memories
+        for token in ("RecallService", "SomeClassName", "AnotherToken", "EditApplied")
+    )
+
+
+def test_hook_classifier_failure_dominates_pass_summary() -> None:
+    adapter = HookAdapter(":memory:")
+
+    kind = adapter._kind_for_tool(
+        "PostToolUse",
+        "Bash",
+        {"command": "uv run pytest -q"},
+        {"output": "1 failed, 42 passed in 1.20s", "exit_code": 0},
+    )
+
+    assert kind == WorkEventKind.TEST_FAILED
+
+
+def test_hook_classifier_scans_output_tail_not_clipped_head() -> None:
+    adapter = HookAdapter(":memory:")
+    long_log = "collected 50 items\n" + ("." * 6000) + "\n1 failed, 49 passed in 3.40s"
+
+    kind = adapter._kind_for_tool("PostToolUse", "Bash", {"command": "uv run pytest"}, {"output": long_log})
+
+    assert kind == WorkEventKind.TEST_FAILED
+
+
+def test_hook_redacts_secrets_from_captured_content(tmp_path, monkeypatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    adapter = HookAdapter(":memory:")
+    adapter.run("UserPromptSubmit", "claude-code", {"session_id": "s1", "prompt": "Deploy service", "cwd": str(tmp_path)})
+
+    # Assembled at runtime so the literal secrets never appear in source (and
+    # never trip the repo secret scanner) while still exercising redaction.
+    planted_key = "sk-" + "ABCDEFGHIJKLMNOP" + "1234567890"
+    planted_aws = "AKIA" + "IOSFODNN7EXAMPLE"
+    assert adapter.run(
+        "PostToolUse",
+        "claude-code",
+        {
+            "session_id": "s1",
+            "cwd": str(tmp_path),
+            "tool_name": "Bash",
+            "tool_input": {"command": f"deploy --token={planted_key}"},
+            "tool_response": {"output": f"Using AWS key {planted_aws} and token {planted_key}\n1 failed, 2 passed", "exit_code": 1},
+        },
+    ) == 0
+
+    contents = [memory.content for memory in adapter.runtime.list_memories(tmp_path.name, status="all")]
+    contents += [row["content"] for row in adapter.runtime.db.query("SELECT content FROM events")]
+    contents += [row["content"] for row in adapter.runtime.db.query("SELECT content FROM work_events")]
+    blob = "\n".join(contents)
+
+    assert planted_key not in blob
+    assert planted_aws not in blob
+    assert "[REDACTED]" in blob
+    # The failure signal itself must survive redaction so the lesson is still learned.
+    assert "1 failed, 2 passed" in blob
+
+
+def test_hook_run_tolerates_non_dict_payload() -> None:
+    adapter = HookAdapter(":memory:")
+
+    assert adapter.run("PostToolUse", "claude-code", None) == 0
+    assert adapter.run("PostToolUse", "claude-code", "not-json") == 0
+
+
+def test_hook_classifier_zero_failed_is_a_pass() -> None:
+    adapter = HookAdapter(":memory:")
+
+    # A green run that reports a zero failure count must not be read as a failure.
+    assert adapter._kind_for_tool(
+        "PostToolUse", "Bash", {"command": "npm test"}, {"output": "Tests: 0 failed, 50 passed, 50 total", "exit_code": 0}
+    ) == WorkEventKind.TEST_PASSED
+    assert adapter._kind_for_tool(
+        "PostToolUse", "Bash", {"command": "uv run pytest -q"}, {"output": "50 passed, 0 failed in 2.0s", "exit_code": 0}
+    ) == WorkEventKind.TEST_PASSED
+
+
+def test_hook_classifier_non_test_command_text_is_command_run() -> None:
+    adapter = HookAdapter(":memory:")
+
+    # "failed"/"passed" appearing in non-test command output must not be read as a test result.
+    assert adapter._kind_for_tool(
+        "PostToolUse", "Bash", {"command": "git log --oneline"}, {"output": "abc123 fix 3 failed retries", "exit_code": 0}
+    ) == WorkEventKind.COMMAND_RUN
+    assert adapter._kind_for_tool(
+        "PostToolUse", "Bash", {"command": "eslint ."}, {"output": "5 checks passed", "exit_code": 0}
+    ) == WorkEventKind.COMMAND_RUN
+
+
+def test_hook_drops_successful_command_without_exit_code(tmp_path, monkeypatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    adapter = HookAdapter(":memory:")
+    adapter.run("UserPromptSubmit", "claude-code", {"session_id": "s1", "prompt": "Work", "cwd": str(tmp_path)})
+    baseline = adapter.runtime.db.query("SELECT COUNT(*) AS c FROM work_events")[0]["c"]
+
+    # Real provider payloads often omit an integer exit code; a clean command
+    # must still be dropped (the filter must not degrade to a no-op).
+    assert adapter.run(
+        "PostToolUse",
+        "claude-code",
+        {
+            "session_id": "s1",
+            "cwd": str(tmp_path),
+            "tool_name": "Bash",
+            "tool_input": {"command": "git status"},
+            "tool_response": {"output": "nothing to commit, working tree clean"},
+        },
+    ) == 0
+
+    assert adapter.runtime.db.query("SELECT COUNT(*) AS c FROM work_events")[0]["c"] == baseline
+
+
+def test_hook_captures_failed_command_via_failure_text_without_exit_code(tmp_path, monkeypatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    adapter = HookAdapter(":memory:")
+    adapter.run("UserPromptSubmit", "claude-code", {"session_id": "s1", "prompt": "Run tests", "cwd": str(tmp_path)})
+
+    adapter.run(
+        "PostToolUse",
+        "claude-code",
+        {
+            "session_id": "s1",
+            "cwd": str(tmp_path),
+            "tool_name": "Bash",
+            "tool_input": {"command": "uv run pytest"},
+            "tool_response": {"output": "2 failed, 3 passed"},
+        },
+    )
+
+    assert any("pytest" in memory.content for memory in adapter.runtime.error_book(tmp_path.name))
+
+
+def test_deliberate_record_redacts_secrets() -> None:
+    mem = runtime()
+    started = mem.start_work(WorkStartRequest(scope="demo", goal="Note credentials", agent="codex"))
+    token = "sk-" + "ABCDEFGHIJKLMNOP" + "1234567890"
+
+    response = mem.record_work_event(
+        WorkEventRequest(
+            session_id=started.session_id,
+            kind=WorkEventKind.DECISION_MADE,
+            content=f"Decision: rotate the leaked key {token} immediately.",
+        )
+    )
+
+    # Deliberate engram_record path must scrub secrets from minted memories AND work_events.
+    assert all(token not in memory.content for memory in response.memories)
+    assert all(token not in row["content"] for row in mem.db.query("SELECT content FROM work_events"))
+    assert any("[REDACTED]" in memory.content for memory in response.memories)
+
+
+def test_redact_secrets_covers_known_pattern_gaps() -> None:
+    from engram.common import redact_secrets
+
+    # Unterminated quote must still redact (no closing-quote backreference).
+    assert "hunter2longsecret" not in redact_secrets('--password="hunter2longsecret')
+    # A password containing '@' inside a connection string.
+    assert "p@ssw0rd" not in redact_secrets("postgres://user:p@ssw0rd@host:5432/db")
+    # GitHub fine-grained PAT.
+    pat = "github_pat_" + "1A" * 15
+    assert pat not in redact_secrets(f"export GH={pat}")
+    # Bearer keyword casing is preserved.
+    assert "bearer [REDACTED]" in redact_secrets("authorization: bearer abcdef123456ghijkl")
+    # Ordinary prose is NOT over-redacted.
+    assert redact_secrets("password: required for the admin endpoint") == "password: required for the admin endpoint"
+    # High-confidence formats still caught (assembled to avoid the repo secret scanner).
+    assert ("AKIA" + "IOSFODNN7EXAMPLE") not in redact_secrets("aws key AKIA" + "IOSFODNN7EXAMPLE found")

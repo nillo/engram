@@ -5,7 +5,9 @@ import subprocess
 import sys
 import tempfile
 import json
+import re
 import tarfile
+import tomllib
 import zipfile
 from pathlib import Path
 
@@ -96,7 +98,25 @@ def assert_artifact_clean(path: Path) -> None:
         raise RuntimeError(f"artifact {path.name} contains forbidden production files: {preview}")
 
 
+def assert_versions_aligned() -> None:
+    pyproject = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    versions = {
+        "pyproject.toml": pyproject["project"]["version"],
+        "packages/cli/package.json": json.loads((ROOT / "packages/cli/package.json").read_text(encoding="utf-8"))["version"],
+        "packages/ts-client/package.json": json.loads((ROOT / "packages/ts-client/package.json").read_text(encoding="utf-8"))["version"],
+    }
+    match = re.search(r'__version__\s*=\s*"([^"]+)"', (ROOT / "server/engram/version.py").read_text(encoding="utf-8"))
+    if match:
+        versions["server/engram/version.py"] = match.group(1)
+    distinct = set(versions.values())
+    if len(distinct) != 1:
+        detail = ", ".join(f"{name}={value}" for name, value in sorted(versions.items()))
+        raise RuntimeError(f"version drift across release sources: {detail}")
+    print(f"version aligned: {distinct.pop()}", flush=True)
+
+
 def main() -> int:
+    assert_versions_aligned()
     run(["uv", "run", "pytest", "-q"])
     run(["uv", "run", "python", "-m", "compileall", "-q", "server", "tests", "scripts"])
     run(["uv", "run", "python", "scripts/live_score.py"])

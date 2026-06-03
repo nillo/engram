@@ -527,6 +527,29 @@ Embeddings and Lesson Card source IDs are stored on the memory and lesson rows
 with provenance metadata. All major behavior is available through the CLI and
 API.
 
+### Capture Policy: Signal, Not Transcript
+
+Engram is deliberately a small, high-signal ledger — not a tool-call transcript.
+Auto-capture through the hook adapter records only events that carry durable
+engineering experience and drops everything re-derivable from the repository:
+
+- **Stored** — failing commands and tests (the result, not the full log),
+  fail→pass transitions, explicit decisions, rejected approaches, user
+  corrections, touched-file/symbol references, and final outcomes.
+- **Dropped at the hook boundary** — read-only/navigation tools (`Read`,
+  `Grep`, `Glob`, `LS`, `TodoWrite`, `NotebookRead`, `WebSearch`, …),
+  `PreToolUse` events, routine successful commands with no failure signal, and
+  raw tool I/O dumps.
+- **Redacted everywhere** — credentials in commands and output (API keys,
+  tokens, private keys, passwords, connection-string secrets) are scrubbed to
+  `[REDACTED]` before anything is persisted, on both the hook and the deliberate
+  `engram_record` paths.
+
+The deliberate `engram_record` / MCP path is never silently filtered: when an
+agent explicitly records a memory, it is kept (and still redacted). Uncertain
+agent inferences are routed through the Memory Inbox for review before they
+become active recall.
+
 ## Product Layers
 
 ### Brain Layer
@@ -617,17 +640,49 @@ API.
 - Current proof: `92` pytest tests pass, `scripts/live_score.py` reports
   `100 / 124`, benchmark gates pass, and `scripts/release_gate.py` passes locally.
 
-## Quick Start
+## Installation
+
+### Prerequisites
+
+- **Python ≥ 3.12** on your `PATH` — this is the runtime that does the work.
+- **[uv](https://docs.astral.sh/uv/)** — recommended for installing and running
+  the Python runtime. The npm wrapper also falls back to `python3` if `uv` is
+  absent.
+- **Node.js ≥ 18** — only required if you install the global `engram` CLI via npm.
+
+### Install as a global CLI (npm)
+
+```bash
+npm install -g @proofofwork/engram
+engram --version
+```
+
+The npm package bundles the Python runtime and launches it through `uv` (with a
+`python3` fallback), so Python ≥ 3.12 must be installed. It exposes three
+binaries: `engram` (CLI), `engram-mcp` (MCP server), and `engram-hook` (hook
+adapter).
+
+### Install from source (Python / contributors)
 
 ```bash
 uv sync --extra dev
-uv run engram init
+uv run engram --version
+# during local development you can also link the bundled CLI wrapper:
+# npm link ./packages/cli
+```
+
+### Optional REST server
+
+```bash
 uv run uvicorn engram.app:app --app-dir server --host 127.0.0.1 --port 8000 --reload
 ```
 
-Write/update detected agent instruction files with an Engram-owned marker block:
+## Quick Start
+
+Initialize the local store and wire Engram into your agent's instruction files:
 
 ```bash
+uv run engram init
 uv run engram setup all --apply
 ```
 
@@ -649,12 +704,10 @@ uv run engram setup claude --policy assist --apply
 uv run engram-hook UserPromptSubmit --agent claude-code --policy enforce
 ```
 
-Global CLI wrapper:
+Once the package is installed globally, the same commands work without the
+`uv run` prefix:
 
 ```bash
-npm install -g @proofofwork/engram
-# or, from this repository
-npm link ./packages/cli
 engram --help
 engram lessons --scope demo
 engram error-book --scope demo --mode structured
@@ -945,3 +998,7 @@ artifacts.
 
 See `docs/audit-coverage.md` for the audit synthesis coverage matrix and
 `docs/release.md` for npm/Python release steps.
+
+## License
+
+Engram is released under the [MIT License](LICENSE). Copyright (c) 2026 Danillo Felixdaal.

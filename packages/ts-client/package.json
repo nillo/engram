@@ -1,7 +1,10 @@
 {
   "name": "@proofofwork/engram-client",
-  "version": "0.10.1",
+  "version": "0.11.0",
+  "description": "TypeScript client for the Engram memory runtime.",
   "author": "danillo felixdaal",
+  "license": "MIT",
+  "private": true,
   "type": "module",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",

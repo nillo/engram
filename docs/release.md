@@ -63,7 +63,7 @@ Smoke a packed tarball before publishing:
 
 ```bash
 tmp=$(mktemp -d)
-npm install -g --prefix "$tmp" proofofwork-engram-0.10.1.tgz
+npm install -g --prefix "$tmp" proofofwork-engram-0.11.0.tgz
 "$tmp/bin/engram" --version
 "$tmp/bin/engram" integrity verify
 gitleaks detect --no-git --redact --source .

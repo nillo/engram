@@ -9,7 +9,7 @@ from typing import Any
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 
-from .common import ENGRAM_BLOCK_END, ENGRAM_BLOCK_START, new_id, now
+from .common import ENGRAM_BLOCK_END, ENGRAM_BLOCK_START, new_id, now, redact_secrets
 from .context import ContextService
 from .db import Database, dumps, loads
 from .embedding import cosine
@@ -72,10 +72,11 @@ from .project import project_metadata
 class RuntimeApiService(ContextService):
     def observe(self, event: ObservedEvent) -> ObserveResponse:
         with self.db.transaction():
+            content = redact_secrets(event.content)
             metadata = self._with_project_metadata(event.metadata)
-            event_id = self._insert_event(event.scope, event.kind, event.actor, event.content, metadata)
-            sensory = self.sensory_worker.analyze(event.content)
-            candidates = self.extraction_worker.extract(event.content, sensory)
+            event_id = self._insert_event(event.scope, event.kind, event.actor, content, metadata)
+            sensory = self.sensory_worker.analyze(content)
+            candidates = self.extraction_worker.extract(content, sensory)
             for candidate in candidates:
                 candidate.metadata.setdefault("project", metadata["project"])
             memories = [self._insert_memory(candidate, event.scope, event_id) for candidate in candidates]
@@ -250,8 +251,20 @@ class RuntimeApiService(ContextService):
 
 
     def record_work_event(self, request: WorkEventRequest) -> WorkEventResponse:
+        # Redact secrets on EVERY ingestion path (hook auto-capture AND the
+        # deliberate engram_record/MCP path) so a pasted credential never reaches
+        # work_events or minted memories — not just the events row via observe().
+        request = request.model_copy(
+            update={
+                "content": redact_secrets(request.content),
+                "commands": [redact_secrets(command) for command in request.commands],
+            }
+        )
         with self.db.transaction():
             session = self._get_session(request.session_id)
+            # Hook auto-capture is a high-volume firehose; the deliberate
+            # engram_record path (no hook_event) stays on the full extractor.
+            hook_origin = bool(request.metadata.get("hook_event"))
             event_content = self._format_work_event(request)
             event_metadata = {
                 "work_session_id": request.session_id,
@@ -271,6 +284,17 @@ class RuntimeApiService(ContextService):
                     event_metadata,
                 )
                 observed_memories: list[MemoryRecord] = []
+            elif hook_origin:
+                # Skip the generic NLP extractor (per-capitalized-token ENTITY
+                # spam over tool dumps); keep only curated engineering candidates.
+                event_id = self._insert_event(
+                    session["scope"],
+                    EventKind.TOOL,
+                    session["agent"],
+                    event_content,
+                    event_metadata,
+                )
+                observed_memories = []
             else:
                 observe = self.observe(
                     ObservedEvent(
@@ -314,6 +338,16 @@ class RuntimeApiService(ContextService):
                 request.commands,
                 request.tests,
             )
+            if hook_origin:
+                # Drop the per-event firehose types from auto-capture: the
+                # generic EPISODE, re-derivable FILE pointers (still kept on the
+                # work_events row), and ENTITY noise. High-signal kinds
+                # (errors/warnings/decisions/tests/commands/corrections) remain.
+                candidates = [
+                    candidate
+                    for candidate in candidates
+                    if candidate.type not in {MemoryType.EPISODE, MemoryType.FILE, MemoryType.ENTITY}
+                ]
             for candidate in candidates:
                 candidate.metadata["_engram_trusted_evidence"] = True
             if request.kind == WorkEventKind.NOTE:

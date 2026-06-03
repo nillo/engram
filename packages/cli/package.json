@@ -1,9 +1,33 @@
 {
   "name": "@proofofwork/engram",
-  "version": "0.10.1",
-  "description": "Local anti-repeat brain for coding agents.",
+  "version": "0.11.0",
+  "description": "Local-first anti-repeat engineering memory for coding agents (Claude Code, Codex, Cline, OpenCode).",
   "author": "danillo felixdaal",
+  "license": "MIT",
   "type": "module",
+  "homepage": "https://github.com/proofofwork-agency/engram#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/proofofwork-agency/engram.git",
+    "directory": "packages/cli"
+  },
+  "bugs": {
+    "url": "https://github.com/proofofwork-agency/engram/issues"
+  },
+  "keywords": [
+    "ai",
+    "agent",
+    "memory",
+    "claude-code",
+    "codex",
+    "mcp",
+    "llm",
+    "anti-repeat",
+    "local-first"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
   "bin": {
     "engram": "bin/engram.js",
     "engram-mcp": "bin/engram-mcp.js",
@@ -16,7 +40,10 @@
   "files": [
     "bin",
     "scripts",
+    "README.md",
     ".engram-runtime"
   ],
-  "license": "UNLICENSED"
+  "publishConfig": {
+    "access": "public"
+  }
 }
