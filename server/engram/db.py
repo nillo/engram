@@ -248,7 +248,17 @@ CREATE TABLE IF NOT EXISTS hook_sessions (
   session_key TEXT PRIMARY KEY,
   session_id TEXT NOT NULL,
   updated_at TEXT NOT NULL,
+  injected_at TEXT,
+  prompt_count INTEGER NOT NULL DEFAULT 0,
   FOREIGN KEY(session_id) REFERENCES work_sessions(id)
+);
+
+CREATE TABLE IF NOT EXISTS hook_injections (
+  session_key TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  item_id TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  PRIMARY KEY (session_key, kind, item_id)
 );
 
 CREATE INDEX IF NOT EXISTS idx_events_scope_created ON events(scope, created_at);
@@ -271,6 +281,7 @@ CREATE INDEX IF NOT EXISTS idx_lesson_feedback_lesson ON lesson_feedback(lesson_
 CREATE INDEX IF NOT EXISTS idx_lesson_feedback_scope ON lesson_feedback(scope, signal, created_at);
 CREATE INDEX IF NOT EXISTS idx_eval_runs_scope_created ON eval_runs(scope, created_at);
 CREATE INDEX IF NOT EXISTS idx_hook_sessions_session ON hook_sessions(session_id);
+CREATE INDEX IF NOT EXISTS idx_hook_injections_session ON hook_injections(session_key, created_at);
 """
 
 
@@ -320,6 +331,13 @@ class Database:
                 "last_feedback_at": "TEXT",
             },
         )
+        self._ensure_columns(
+            "hook_sessions",
+            {
+                "injected_at": "TEXT",
+                "prompt_count": "INTEGER NOT NULL DEFAULT 0",
+            },
+        )
         self.conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_lesson_cards_utility ON lesson_cards(scope, status, utility_score, hit_count, updated_at)"
         )
@@ -329,7 +347,13 @@ class Database:
         existing = {row["name"] for row in self.conn.execute(f"PRAGMA table_info({table})")}
         for name, ddl in columns.items():
             if name not in existing:
-                self.conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {ddl}")
+                try:
+                    self.conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {ddl}")
+                except sqlite3.OperationalError as exc:
+                    # Concurrent processes race through migrate(); losing the
+                    # ALTER race is fine as long as the column exists.
+                    if "duplicate column" not in str(exc).lower():
+                        raise
 
     def execute(self, sql: str, params: tuple[Any, ...] = ()) -> sqlite3.Cursor:
         for attempt in range(8):

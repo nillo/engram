@@ -232,12 +232,18 @@ class UtilityService(ContextService):
 
     def _attach_workspace_to_session(self, session_id: str, workspace: Workspace) -> None:
         session = self._get_session(session_id)
-        trace = self.get_trace(workspace.trace_id) or {"trace": {}}
+        # Merge (not overwrite) so outcome feedback credits everything recalled
+        # across the session — a later small/abstaining prepare must not wipe
+        # the attribution for the packet the agent actually worked from.
+        prior_memories = session["metadata"].get("last_recalled_memory_ids") or []
+        prior_lessons = session["metadata"].get("last_recalled_lesson_ids") or []
+        merged_memories = list(dict.fromkeys([*prior_memories, *[item.memory.id for item in workspace.memories]]))[:60]
+        merged_lessons = list(dict.fromkeys([*prior_lessons, *workspace.lesson_ids]))[:24]
         metadata = session["metadata"] | {
             "last_workspace_id": workspace.id,
             "last_trace_id": workspace.trace_id,
-            "last_recalled_memory_ids": [item.memory.id for item in workspace.memories],
-            "last_recalled_lesson_ids": (trace.get("trace") or {}).get("lesson_ids") or [],
+            "last_recalled_memory_ids": merged_memories,
+            "last_recalled_lesson_ids": merged_lessons,
         }
         self.db.execute(
             """
@@ -249,7 +255,11 @@ class UtilityService(ContextService):
         )
 
 
-    def _apply_session_outcome_feedback(self, session_id: str, success: bool, tests: list[str], remaining_risk: str | None) -> None:
+    def _apply_session_outcome_feedback(self, session_id: str, success: bool | None, tests: list[str], remaining_risk: str | None) -> None:
+        if success is None:
+            # No outcome signal: reinforcing recalled memories here would teach
+            # the ranker from a constant, so learn nothing instead.
+            return
         session = self._get_session(session_id)
         recalled = session["metadata"].get("last_recalled_memory_ids") or []
         recalled_lessons = session["metadata"].get("last_recalled_lesson_ids") or []

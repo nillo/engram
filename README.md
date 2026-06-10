@@ -176,7 +176,7 @@ What Engram can claim today:
   replaying whole chat history when a baseline is available.
 - It has a differentiated Lesson Card primitive: failure, trigger, wrong
   approach, fix, proof test, source tags, evidence, and lifecycle.
-- It is regression-gated with `92` passing tests, live score `100 / 124`,
+- It is regression-gated with `121` passing tests, live score `152 / 152`,
   anti-repeat score `1.0` on the committed smoke dataset, LongMemEval-style
   tiny-fixture recall, a 100k-memory stress gate, gitleaks, wheel/npm smoke
   installs, and MCP initialization.
@@ -203,7 +203,7 @@ uv run python scripts/stress_gate.py
 uv run python scripts/release_gate.py
 ```
 
-Current local evidence for v0.10: `92 passed`, live score `100 / 124`, anti-repeat
+Current local evidence: `121 passed`, live score `152 / 152`, anti-repeat
 benchmark score `1.0`, LongMemEval-style `recall_at_5=1.0`, production stress
 gate passed, and release gate passed. Treat `live_score.py` as a release smoke
 test plus eval sanity check, not a scientific benchmark against other memory
@@ -637,8 +637,8 @@ become active recall.
 - Production hardening: bearer auth, CORS allowlists, rate limits, request-size
   limits, liveness/readiness endpoints, no-store security headers, and artifact
   content checks are release-gated.
-- Current proof: `92` pytest tests pass, `scripts/live_score.py` reports
-  `100 / 124`, benchmark gates pass, and `scripts/release_gate.py` passes locally.
+- Current proof: `121` pytest tests pass, `scripts/live_score.py` reports
+  `152 / 152`, benchmark gates pass, and `scripts/release_gate.py` passes locally.
 
 ## Installation
 
@@ -844,9 +844,20 @@ uv run engram-hook UserPromptSubmit --agent claude-code --policy assist
 
 `engram-hook` reads hook JSON from stdin and normalizes prompt/tool/stop events into
 Engram work sessions. See `docs/integrations/` for Claude Code, Cline,
-OpenCode, and Codex examples. Prompt hooks print only the prepared context
-packet to stdout for injection; context savings are printed as a compact table
-on stderr.
+OpenCode, and Codex examples.
+
+Injection is speak-once by design: one slim context packet per agent session
+(at `SessionStart` or the first prompt), then silence. Later prompts go through
+a delta pass that abstains unless genuinely new high-signal lessons or warnings
+appear (`--reinject delta`, the default; `off` is strict start-only and `full`
+restores legacy per-prompt injection, also via `ENGRAM_HOOK_REINJECT`). When a
+tool failure matches a Lesson Card from an earlier session, the hook emits one
+compact anti-repeat card through `hookSpecificOutput.additionalContext` — at
+most once per lesson and five per session. Everything injected is tracked in a
+per-session ledger, output is clamped under Claude Code's 10k-char hook cap,
+and context savings print as a compact table on stderr, never into the prompt.
+`Stop` derives session success from test evidence (fail→pass counts as success;
+no signal means no outcome reinforcement).
 
 ## Live Score
 

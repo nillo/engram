@@ -38,6 +38,7 @@ from .models import (
     MemoryType,
     ObserveResponse,
     ObservedEvent,
+    PacketStyle,
     RecallCandidate,
     SleepRequest,
     SleepResponse,
@@ -215,21 +216,38 @@ class RecallService(ContextService):
         return out
 
 
-    def _compile_workspace(self, request: ThinkRequest, candidates: list[RecallCandidate], intent: MemoryIntent) -> tuple[str, list[RecallCandidate]]:
-        sections = [f"# Goal\n{request.goal}"]
-        project = project_metadata()
-        sections.append(f"# Project\nscope={request.scope}\nname={project['project_name']}\nroot={project['project_root']}")
-        sections.append(f"# Memory Intent\n{intent.value}")
-        if request.task_state:
-            sections.append(f"# Task State\n{json.dumps(request.task_state, sort_keys=True)}")
+    def _compile_workspace(
+        self, request: ThinkRequest, candidates: list[RecallCandidate], intent: MemoryIntent
+    ) -> tuple[str, list[RecallCandidate], list[LessonCard]]:
+        slim = request.packet_style == PacketStyle.SLIM
+        sections: list[str] = []
+        if not slim:
+            sections.append(f"# Goal\n{request.goal}")
+            project = project_metadata()
+            sections.append(f"# Project\nscope={request.scope}\nname={project['project_name']}\nroot={project['project_root']}")
+            sections.append(f"# Memory Intent\n{intent.value}")
+            if request.task_state:
+                sections.append(f"# Task State\n{json.dumps(request.task_state, sort_keys=True)}")
         selected: list[RecallCandidate] = []
         budget = request.budget_tokens
-        used = self._estimate_tokens("\n\n".join(sections))
-        selected_lessons = self._select_lessons(request.scope, request.goal, request.task_state, limit=6)
+        if slim:
+            # Reserve room for the one-line header built after selection.
+            used = self._estimate_tokens(f"# Engram Memory (scope={request.scope}, 99 lessons, 99 memories)")
+        else:
+            used = self._estimate_tokens("\n\n".join(sections))
+        selected_lessons = self._select_lessons(
+            request.scope,
+            request.goal,
+            request.task_state,
+            limit=6,
+            excluded=set(request.excluded_lesson_ids),
+            min_raw_score=request.min_lesson_score if request.min_lesson_score is not None else 1,
+        )
         lesson_source_ids = {memory_id for lesson in selected_lessons for memory_id in lesson.source_memory_ids}
         lesson_files = {file for lesson in selected_lessons for file in lesson.files}
         lesson_tests = {test for lesson in selected_lessons for test in lesson.proof_tests}
         lesson_lines = []
+        packet_lessons: list[LessonCard] = []
         lesson_header_tokens = self._estimate_tokens("# Lessons\n") if selected_lessons else 0
         if lesson_header_tokens:
             used += lesson_header_tokens
@@ -247,10 +265,11 @@ class RecallService(ContextService):
             if used + line_tokens > budget:
                 continue
             lesson_lines.append(line)
+            packet_lessons.append(lesson)
             used += line_tokens
             self._mark_lesson_used(lesson.id)
         if lesson_lines:
-            sections.append("# Lessons\n" + "\n".join(lesson_lines))
+            sections.append(("## Lessons\n" if slim else "# Lessons\n") + "\n".join(lesson_lines))
         grouped: dict[str, list[RecallCandidate]] = defaultdict(list)
         for candidate in candidates:
             grouped[candidate.memory.type.value].append(candidate)
@@ -304,11 +323,14 @@ class RecallService(ContextService):
                     continue
                 if memory_line_count >= 12:
                     break
-                line = (
-                    f"- [{candidate.memory.type.value} evidence={candidate.memory.evidence_class.value} "
-                    f"state={candidate.memory.status} score={candidate.score:.2f} id={candidate.memory.id}] "
-                    f"{candidate.memory.content}"
-                )
+                if slim:
+                    line = f"- [{candidate.memory.type.value} id={candidate.memory.id}] {candidate.memory.content}"
+                else:
+                    line = (
+                        f"- [{candidate.memory.type.value} evidence={candidate.memory.evidence_class.value} "
+                        f"state={candidate.memory.status} score={candidate.score:.2f} id={candidate.memory.id}] "
+                        f"{candidate.memory.content}"
+                    )
                 line_tokens = self._estimate_tokens(line)
                 if not memory_header_charged:
                     line_tokens += self._estimate_tokens("# Active Memories\n")
@@ -322,11 +344,17 @@ class RecallService(ContextService):
             if memory_line_count >= 12:
                 break
         if memory_lines:
-            sections.append("# Active Memories\n" + "\n".join(memory_lines))
+            sections.append(("## Memories\n" if slim else "# Active Memories\n") + "\n".join(memory_lines))
+        if slim:
+            # True abstain: nothing relevant means an empty packet, not headers.
+            if not lesson_lines and not memory_lines:
+                return "", selected, packet_lessons
+            header = f"# Engram Memory (scope={request.scope}, {len(lesson_lines)} lessons, {len(memory_lines)} memories)"
+            return "\n\n".join([header, *sections]), selected, packet_lessons
         instruction = "# Instruction\nUse active memories only when relevant. Treat warnings, user corrections, rejected approaches, and prior failures as pre-action safety signals. If memories conflict, prefer superseding decisions and explicit contradictions over older episodes."
         if used + self._estimate_tokens(instruction) <= budget:
             sections.append(instruction)
-        return "\n\n".join(sections), selected
+        return "\n\n".join(sections), selected, packet_lessons
 
 
     def _with_project_metadata(self, metadata: dict[str, Any]) -> dict[str, Any]:

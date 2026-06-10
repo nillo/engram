@@ -1072,7 +1072,7 @@ def test_setup_apply_detects_existing_agent_instruction_files(monkeypatch, tmp_p
     agents = (tmp_path / "AGENTS.md").read_text(encoding="utf-8")
     assert "Keep this line." in agents
     assert "<!-- engram:start -->" in agents
-    assert "engram_prepare" in agents
+    assert "engram_record" in agents
     assert not (tmp_path / "CLAUDE.md").exists()
     assert not (tmp_path / "OPENCODE.md").exists()
     assert not (tmp_path / "CLINE.md").exists()
@@ -1086,7 +1086,7 @@ def test_setup_apply_explicit_agent_writes_that_agent_file(monkeypatch, tmp_path
 
     assert plan.applied_files == ["CLAUDE.md"]
     claude = (tmp_path / "CLAUDE.md").read_text(encoding="utf-8")
-    assert "Engram Memory Instructions for Claude Code" in claude
+    assert "Engram Memory (Claude Code)" in claude
 
     plan_again = mem.setup_plan(SetupRequest(agent="codex", dry_run=False))
     agents_again = (tmp_path / "AGENTS.md").read_text(encoding="utf-8")
@@ -1280,6 +1280,10 @@ def test_hook_prompt_injects_context(monkeypatch, tmp_path, capsys) -> None:
     output = captured.out
     assert exit_code == 0
     assert "avoid repeating graph recall SQL alias bugs" in output
+    # The slim hook packet must not echo boilerplate back at the agent.
+    assert "# Goal" not in output
+    assert "# Instruction" not in output
+    assert "# Engram Warnings" not in output
     assert "Engram Context Savings" not in output
     assert "Engram Context Savings" in captured.err
     assert "Packet tokens" in captured.err
@@ -1339,6 +1343,321 @@ def test_hook_post_tool_records_failure(monkeypatch, tmp_path, capsys) -> None:
 
     error_book = adapter.runtime.error_book(tmp_path.name)
     assert any("pytest" in memory.content for memory in error_book)
+
+
+def test_hook_second_prompt_silent_and_session_reused(monkeypatch, tmp_path, capsys) -> None:
+    monkeypatch.chdir(tmp_path)
+    adapter = HookAdapter(":memory:")
+    adapter.runtime.observe(ObservedEvent(scope=tmp_path.name, content="Decision: keep recall SQL aliases explicit."))
+
+    adapter.run("UserPromptSubmit", "claude-code", {"session_id": "s1", "prompt": "Refactor recall SQL aliases", "cwd": str(tmp_path)})
+    first = capsys.readouterr().out
+    adapter.run("UserPromptSubmit", "claude-code", {"session_id": "s1", "prompt": "Refactor recall SQL aliases again", "cwd": str(tmp_path)})
+    second = capsys.readouterr().out
+
+    assert first != ""
+    assert second == ""
+    sessions = adapter.runtime.db.query("SELECT id FROM work_sessions")
+    assert len(sessions) == 1
+    hook_rows = adapter.runtime.db.query("SELECT * FROM hook_sessions")
+    assert len(hook_rows) == 1
+    assert hook_rows[0]["prompt_count"] == 2
+    assert hook_rows[0]["injected_at"] is not None
+
+
+def test_hook_session_start_injects_then_first_prompt_silent(monkeypatch, tmp_path, capsys) -> None:
+    monkeypatch.chdir(tmp_path)
+    adapter = HookAdapter(":memory:")
+    adapter.runtime.observe(ObservedEvent(scope=tmp_path.name, content="Decision: keep recall SQL aliases explicit."))
+
+    adapter.run("SessionStart", "claude-code", {"session_id": "s1", "prompt": "Refactor recall SQL aliases", "cwd": str(tmp_path)})
+    start_output = capsys.readouterr().out
+    adapter.run("UserPromptSubmit", "claude-code", {"session_id": "s1", "prompt": "Refactor recall SQL aliases", "cwd": str(tmp_path)})
+    prompt_output = capsys.readouterr().out
+
+    assert "recall SQL aliases" in start_output
+    # Same-topic first prompt after SessionStart: everything relevant is
+    # already ledgered, so the delta pass abstains to silence.
+    assert prompt_output == ""
+
+
+def test_hook_session_start_after_compact_reinjects(monkeypatch, tmp_path, capsys) -> None:
+    monkeypatch.chdir(tmp_path)
+    adapter = HookAdapter(":memory:")
+    adapter.runtime.observe(ObservedEvent(scope=tmp_path.name, content="Decision: keep recall SQL aliases explicit."))
+
+    adapter.run("UserPromptSubmit", "claude-code", {"session_id": "s1", "prompt": "Refactor recall SQL aliases", "cwd": str(tmp_path)})
+    capsys.readouterr()
+    adapter.run("SessionStart", "claude-code", {"session_id": "s1", "prompt": "Refactor recall SQL aliases", "cwd": str(tmp_path), "source": "compact"})
+    reinjected = capsys.readouterr().out
+
+    # Compaction wiped the agent context: the ledger resets and the full
+    # packet is spoken again.
+    assert "recall SQL aliases" in reinjected
+
+
+def test_hook_delta_injects_only_new_high_signal_then_ledgers(monkeypatch, tmp_path, capsys) -> None:
+    monkeypatch.chdir(tmp_path)
+    adapter = HookAdapter(":memory:")
+    scope = tmp_path.name
+
+    adapter.run("UserPromptSubmit", "claude-code", {"session_id": "s1", "prompt": "Tune recall ranking weights", "cwd": str(tmp_path)})
+    capsys.readouterr()
+
+    # New high-signal experience lands mid-session (another agent / lane).
+    adapter.runtime._upsert_lesson(
+        scope=scope,
+        failure="payment webhook retry timeout handler crashed",
+        trigger="payment webhook retry timeout",
+        warning="Prior failure: payment webhook retry timeout handler crashed",
+        fix="Use exponential backoff with a retry cap.",
+        files=[],
+        commands=[],
+        proof_tests=["tests/test_pay.py"],
+        source_memory_ids=[],
+    )
+
+    adapter.run("UserPromptSubmit", "claude-code", {"session_id": "s1", "prompt": "Fix payment webhook retry timeout handler", "cwd": str(tmp_path)})
+    delta = capsys.readouterr().out
+    adapter.run("UserPromptSubmit", "claude-code", {"session_id": "s1", "prompt": "Fix payment webhook retry timeout handler", "cwd": str(tmp_path)})
+    repeat = capsys.readouterr().out
+
+    assert "payment webhook retry timeout" in delta
+    assert repeat == ""
+
+
+def test_hook_reinject_off_and_full_modes(monkeypatch, tmp_path, capsys) -> None:
+    monkeypatch.chdir(tmp_path)
+
+    off = HookAdapter(":memory:", reinject="off")
+    off.runtime.observe(ObservedEvent(scope=tmp_path.name, content="Decision: keep recall SQL aliases explicit."))
+    off.run("UserPromptSubmit", "claude-code", {"session_id": "s1", "prompt": "Refactor recall SQL aliases", "cwd": str(tmp_path)})
+    capsys.readouterr()
+    off.run("UserPromptSubmit", "claude-code", {"session_id": "s1", "prompt": "Now fix something unrelated entirely", "cwd": str(tmp_path)})
+    assert capsys.readouterr().out == ""
+
+    legacy = HookAdapter(":memory:", reinject="full")
+    legacy.runtime.observe(ObservedEvent(scope=tmp_path.name, content="Decision: keep recall SQL aliases explicit."))
+    legacy.run("UserPromptSubmit", "claude-code", {"session_id": "s1", "prompt": "Refactor recall SQL aliases", "cwd": str(tmp_path)})
+    capsys.readouterr()
+    legacy.run("UserPromptSubmit", "claude-code", {"session_id": "s1", "prompt": "Refactor recall SQL aliases", "cwd": str(tmp_path)})
+    assert "recall SQL aliases" in capsys.readouterr().out
+
+
+def test_hook_reactive_card_on_known_failure(monkeypatch, tmp_path, capsys) -> None:
+    monkeypatch.chdir(tmp_path)
+    adapter = HookAdapter(":memory:")
+    scope = tmp_path.name
+    adapter.runtime._upsert_lesson(
+        scope=scope,
+        failure="pytest payment webhook retry timeout failed",
+        trigger="payment webhook retry timeout",
+        warning="Prior failure: pytest payment webhook retry timeout failed",
+        fix="Use exponential backoff with a retry cap.",
+        files=[],
+        commands=[],
+        proof_tests=["tests/test_pay.py"],
+        source_memory_ids=[],
+    )
+
+    adapter.run("UserPromptSubmit", "claude-code", {"session_id": "s2", "prompt": "Unrelated bootstrap prompt", "cwd": str(tmp_path)})
+    capsys.readouterr()
+    failure_payload = {
+        "session_id": "s2",
+        "cwd": str(tmp_path),
+        "tool_name": "Bash",
+        "tool_input": {"command": "uv run pytest tests/test_pay.py -q"},
+        "tool_response": {"output": "payment webhook retry timeout failed\n1 failed in 0.4s", "exit_code": 1},
+    }
+    adapter.run("PostToolUse", "claude-code", failure_payload)
+    card_output = capsys.readouterr().out.strip()
+    adapter.run("PostToolUse", "claude-code", failure_payload)
+    repeat_output = capsys.readouterr().out.strip()
+
+    payload = json.loads(card_output)
+    context = payload["hookSpecificOutput"]["additionalContext"]
+    assert payload["hookSpecificOutput"]["hookEventName"] == "PostToolUse"
+    assert "known failure" in context
+    assert "exponential backoff" in context
+    # The same lesson never speaks twice as a card in one session.
+    assert repeat_output == ""
+
+
+def test_hook_reactive_card_skips_first_occurrence(monkeypatch, tmp_path, capsys) -> None:
+    monkeypatch.chdir(tmp_path)
+    adapter = HookAdapter(":memory:")
+
+    adapter.run("UserPromptSubmit", "claude-code", {"session_id": "s1", "prompt": "Bootstrap", "cwd": str(tmp_path)})
+    capsys.readouterr()
+    adapter.run(
+        "PostToolUse",
+        "claude-code",
+        {
+            "session_id": "s1",
+            "cwd": str(tmp_path),
+            "tool_name": "Bash",
+            "tool_input": {"command": "uv run pytest tests/test_new.py -q"},
+            "tool_response": {"output": "brand new failure nobody has seen\n1 failed", "exit_code": 1},
+        },
+    )
+
+    # First-ever occurrence: there is no prior lesson, so Engram stays silent.
+    assert capsys.readouterr().out == ""
+
+
+def test_hook_post_tool_failure_event_routes_and_captures(monkeypatch, tmp_path, capsys) -> None:
+    monkeypatch.chdir(tmp_path)
+    adapter = HookAdapter(":memory:")
+
+    adapter.run("UserPromptSubmit", "claude-code", {"session_id": "s1", "prompt": "Bootstrap", "cwd": str(tmp_path)})
+    capsys.readouterr()
+    exit_code = adapter.run(
+        "PostToolUseFailure",
+        "claude-code",
+        {
+            "session_id": "s1",
+            "cwd": str(tmp_path),
+            "tool_name": "Bash",
+            "tool_input": {"command": "uv run pytest tests/test_pay.py -q"},
+            "error": "Command timed out after 120s",
+        },
+    )
+
+    assert exit_code == 0
+    events = adapter.runtime.db.query("SELECT kind, content FROM work_events WHERE kind IN ('test_failed', 'command_run')")
+    assert events
+    assert any("timed out" in str(row["content"]) for row in events)
+
+
+def test_hook_stop_derives_tri_state(monkeypatch, tmp_path, capsys) -> None:
+    monkeypatch.chdir(tmp_path)
+    adapter = HookAdapter(":memory:")
+    adapter.runtime.observe(ObservedEvent(scope=tmp_path.name, content="Decision: keep recall SQL aliases explicit."))
+
+    def tool_payload(session: str, output: str, exit_code: int) -> dict:
+        return {
+            "session_id": session,
+            "cwd": str(tmp_path),
+            "tool_name": "Bash",
+            "tool_input": {"command": "uv run pytest -q"},
+            "tool_response": {"output": output, "exit_code": exit_code},
+        }
+
+    # Failure with no later pass -> failed.
+    adapter.run("UserPromptSubmit", "claude-code", {"session_id": "fail", "prompt": "Refactor recall SQL aliases", "cwd": str(tmp_path)})
+    adapter.run("PostToolUse", "claude-code", tool_payload("fail", "tests/test_x.py 1 failed", 1))
+    adapter.run("Stop", "claude-code", {"session_id": "fail", "cwd": str(tmp_path)})
+
+    # Failure then pass -> completed.
+    adapter.run("UserPromptSubmit", "claude-code", {"session_id": "pass", "prompt": "Refactor recall SQL aliases", "cwd": str(tmp_path)})
+    adapter.run("PostToolUse", "claude-code", tool_payload("pass", "tests/test_x.py 1 failed", 1))
+    adapter.run("PostToolUse", "claude-code", tool_payload("pass", "3 passed in 0.2s", 0))
+    adapter.run("Stop", "claude-code", {"session_id": "pass", "cwd": str(tmp_path)})
+
+    # No test evidence -> stopped, and no outcome reinforcement.
+    adapter.run("UserPromptSubmit", "claude-code", {"session_id": "idle", "prompt": "Refactor recall SQL aliases", "cwd": str(tmp_path)})
+    adapter.run("Stop", "claude-code", {"session_id": "idle", "cwd": str(tmp_path)})
+    capsys.readouterr()
+
+    statuses = {
+        row["id"]: row["status"]
+        for row in adapter.runtime.db.query("SELECT id, status FROM work_sessions")
+    }
+    by_key = {
+        str(row["session_key"]): str(row["session_id"])
+        for row in adapter.runtime.db.query("SELECT session_key, session_id FROM hook_sessions")
+    }
+    assert statuses[by_key["fail"]] == "failed"
+    assert statuses[by_key["pass"]] == "completed"
+    assert statuses[by_key["idle"]] == "stopped"
+    idle_feedback = adapter.runtime.db.query(
+        "SELECT * FROM memory_feedback WHERE session_id = ?",
+        (by_key["idle"],),
+    )
+    assert idle_feedback == []
+
+
+def test_hook_implicit_tool_session_is_remembered(monkeypatch, tmp_path, capsys) -> None:
+    monkeypatch.chdir(tmp_path)
+    adapter = HookAdapter(":memory:")
+
+    adapter.run(
+        "PostToolUse",
+        "claude-code",
+        {
+            "session_id": "orphan",
+            "cwd": str(tmp_path),
+            "tool_name": "Bash",
+            "tool_input": {"command": "uv run pytest -q"},
+            "tool_response": {"output": "1 failed", "exit_code": 1},
+        },
+    )
+    capsys.readouterr()
+
+    rows = adapter.runtime.db.query("SELECT session_id FROM hook_sessions WHERE session_key = 'orphan'")
+    assert rows
+    # A follow-up tool event reuses the implicit session instead of leaking another.
+    adapter.run(
+        "PostToolUse",
+        "claude-code",
+        {
+            "session_id": "orphan",
+            "cwd": str(tmp_path),
+            "tool_name": "Bash",
+            "tool_input": {"command": "uv run pytest -q"},
+            "tool_response": {"output": "2 failed", "exit_code": 1},
+        },
+    )
+    assert len(adapter.runtime.db.query("SELECT id FROM work_sessions")) == 1
+
+
+def test_hook_advisory_prints_once_per_session(monkeypatch, tmp_path, capsys) -> None:
+    monkeypatch.chdir(tmp_path)
+    advisory = HookAdapter(":memory:", "advisory")
+
+    advisory.run("UserPromptSubmit", "claude-code", {"session_id": "s1", "prompt": "Fix tests", "cwd": str(tmp_path)})
+    first = capsys.readouterr().out
+    advisory.run("UserPromptSubmit", "claude-code", {"session_id": "s1", "prompt": "Fix tests again", "cwd": str(tmp_path)})
+    second = capsys.readouterr().out
+
+    assert "Engram Advisory" in first
+    assert second == ""
+
+
+def test_hook_output_clamped_below_10k(capsys) -> None:
+    adapter = HookAdapter(":memory:")
+    adapter._emit("x" * 20_000)
+    output = capsys.readouterr().out
+    assert len(output) < 10_000
+    assert "truncated" in output
+
+
+def test_think_slim_abstains_to_empty_packet() -> None:
+    mem = runtime()
+    workspace = mem.think(ThinkRequest(goal="completely unknown topic", scope="empty-scope", packet_style="slim"))
+    assert workspace.context_packet == ""
+    assert workspace.context_stats is not None
+    assert workspace.context_stats.abstained is True
+
+
+def test_think_abstained_false_when_lessons_present() -> None:
+    mem = runtime()
+    mem._upsert_lesson(
+        scope="lesson-only",
+        failure="payment webhook retry timeout handler crashed",
+        trigger="payment webhook retry timeout",
+        warning="Prior failure: payment webhook retry timeout handler crashed",
+        fix="Use exponential backoff with a retry cap.",
+        files=[],
+        commands=[],
+        proof_tests=[],
+        source_memory_ids=[],
+    )
+    workspace = mem.think(ThinkRequest(goal="payment webhook retry timeout handler", scope="lesson-only", packet_style="slim"))
+    assert "payment webhook retry timeout" in workspace.context_packet
+    assert workspace.context_stats is not None
+    assert workspace.context_stats.abstained is False
+    assert workspace.lesson_ids
 
 
 def test_feedback_updates_memory_utility_and_audit() -> None:

@@ -98,6 +98,17 @@ class MemoryPolicyMode(StrEnum):
     ENFORCE = "enforce"
 
 
+class PacketStyle(StrEnum):
+    FULL = "full"
+    SLIM = "slim"
+
+
+class HookReinjectMode(StrEnum):
+    OFF = "off"
+    DELTA = "delta"
+    FULL = "full"
+
+
 class ProviderProfile(StrEnum):
     CLAUDE = "claude"
     CODEX = "codex"
@@ -194,6 +205,11 @@ class ThinkRequest(BaseModel):
     baseline_text: str | None = None
     baseline_tokens: int | None = Field(default=None, ge=1)
     show_context_stats: bool = True
+    packet_style: PacketStyle = PacketStyle.FULL
+    excluded_memory_ids: list[str] = Field(default_factory=list)
+    excluded_lesson_ids: list[str] = Field(default_factory=list)
+    min_score: float | None = Field(default=None, ge=0.0, le=1.0)
+    min_lesson_score: int | None = Field(default=None, ge=1)
 
 
 class RecallCandidate(BaseModel):
@@ -215,6 +231,11 @@ class ContextStats(BaseModel):
     selected_memory_count: int = 0
     dropped_low_roi_count: int = 0
     abstained: bool = False
+    selected_lesson_count: int = 0
+    # Session-level hook metrics; filled by the hook adapter, None elsewhere.
+    injection_count: int | None = None
+    dedup_suppressed: int | None = None
+    injected_tokens_session_total: int | None = None
 
 
 class Workspace(BaseModel):
@@ -226,6 +247,7 @@ class Workspace(BaseModel):
     memories: list[RecallCandidate]
     trace_id: str
     context_stats: ContextStats | None = None
+    lesson_ids: list[str] = Field(default_factory=list)
 
 
 class CommitRequest(BaseModel):
@@ -291,6 +313,11 @@ class WorkPrepareRequest(BaseModel):
     baseline_text: str | None = None
     baseline_tokens: int | None = Field(default=None, ge=1)
     show_context_stats: bool = True
+    packet_style: PacketStyle = PacketStyle.FULL
+    excluded_memory_ids: list[str] = Field(default_factory=list)
+    excluded_lesson_ids: list[str] = Field(default_factory=list)
+    min_score: float | None = Field(default=None, ge=0.0, le=1.0)
+    min_lesson_score: int | None = Field(default=None, ge=1)
 
 
 class WorkContext(BaseModel):
@@ -302,7 +329,9 @@ class WorkContext(BaseModel):
 class WorkFinishRequest(BaseModel):
     session_id: str
     outcome: str = Field(min_length=1)
-    success: bool = True
+    # Tri-state: True/False are real outcome signals; None means "no signal"
+    # (hook-driven stops without test evidence) and must not reinforce memories.
+    success: bool | None = True
     remaining_risk: str | None = None
     files: list[str] = Field(default_factory=list)
     tests: list[str] = Field(default_factory=list)

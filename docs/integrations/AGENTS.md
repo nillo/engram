@@ -7,6 +7,12 @@ Policy modes are optional: `off` disables hook activity, `advisory` relies on
 instructions only, `assist` auto-injects/records through hooks when available,
 and `enforce` fails missing hook lifecycle checkpoints.
 
+If you wire `engram-hook` into Codex lifecycle hooks, injection is speak-once:
+one slim packet at session start, silence afterwards unless new high-signal
+memory appears, plus a compact anti-repeat card when a tool failure matches a
+known Lesson Card. With hooks active, skip the manual `engram_prepare` /
+`engram_finish` lifecycle and only record what hooks cannot see.
+
 Record durable engineering events with `engram_record`: decisions, rejected
 approaches, failed commands, test results, user corrections, file references,
 and remaining open loops.

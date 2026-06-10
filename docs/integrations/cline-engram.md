@@ -6,9 +6,17 @@ Policy modes are optional: `off` disables hook activity, `advisory` relies on
 instructions only, `assist` auto-injects/records through hooks when available,
 and `enforce` fails missing hook lifecycle checkpoints.
 
-Before non-trivial work, call `engram_prepare` for the current goal and repo scope.
-Record failed commands, test results, decisions, rejected approaches, user
-corrections, and file-specific lessons with `engram_record`.
+With hooks configured, injection is speak-once: one slim context packet at the
+first prompt of a session, silence on later prompts unless genuinely new
+high-signal memory appears (`--reinject delta`, the default), and a compact
+anti-repeat card when a tool failure matches a known Lesson Card. Hooks also
+capture failures and outcomes automatically — do not re-prepare or re-inject
+manually.
+
+Without hooks, call `engram_prepare` for the current goal and repo scope before
+non-trivial work. Either way, record decisions, rejected approaches, user
+corrections, and file-specific lessons with `engram_record` — hooks cannot see
+those.
 
 Use `engram_observe` or `engram_record` with kind `note` for uncertain assistant
 inferences; review inbox items before trusting them.

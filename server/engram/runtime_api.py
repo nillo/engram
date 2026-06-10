@@ -89,8 +89,14 @@ class RuntimeApiService(ContextService):
         intent = request.intent or self._classify_intent(request.task_state)
         seeds = self._seed_candidates(request.goal, request.scope, intent)
         expanded = self._expand_graph(seeds, request.scope)
+        # Exclusions filter after expansion too: the graph walk can re-surface
+        # an excluded memory through a non-excluded neighbour.
+        for memory_id in request.excluded_memory_ids:
+            expanded.pop(memory_id, None)
+        if request.min_score is not None:
+            expanded = {memory_id: candidate for memory_id, candidate in expanded.items() if candidate.score >= request.min_score}
         ranked = sorted(expanded.values(), key=lambda item: item.score, reverse=True)
-        packet, selected = self._compile_workspace(request, ranked, intent)
+        packet, selected, packet_lessons = self._compile_workspace(request, ranked, intent)
         context_stats = self.context_meter.stats(
             packet,
             budget_tokens=request.budget_tokens,
@@ -99,6 +105,7 @@ class RuntimeApiService(ContextService):
             candidate_count=len(ranked),
             baseline_text=request.baseline_text,
             baseline_tokens=request.baseline_tokens,
+            selected_lesson_count=len(packet_lessons),
         )
         trace_id = new_id("trc")
         workspace_id = new_id("wrk")
@@ -109,7 +116,9 @@ class RuntimeApiService(ContextService):
             "intent": intent.value,
             "candidate_count": len(ranked),
             "selected_ids": [item.memory.id for item in selected],
-            "lesson_ids": [lesson.id for lesson in self._select_lessons(request.scope, request.goal, request.task_state, limit=8)],
+            # The lessons actually printed into the packet — not a separate,
+            # wider selection — so traces and feedback reflect what the agent saw.
+            "lesson_ids": [lesson.id for lesson in packet_lessons],
             "context_stats": context_stats.model_dump(mode="json"),
             "candidates": [
                 {"id": item.memory.id, "score": item.score, "reasons": item.reasons}
@@ -140,6 +149,7 @@ class RuntimeApiService(ContextService):
             memories=selected,
             trace_id=trace_id,
             context_stats=context_stats if request.show_context_stats else None,
+            lesson_ids=[lesson.id for lesson in packet_lessons],
         )
 
 
@@ -385,6 +395,11 @@ class RuntimeApiService(ContextService):
                 baseline_text=request.baseline_text,
                 baseline_tokens=request.baseline_tokens,
                 show_context_stats=request.show_context_stats,
+                packet_style=request.packet_style,
+                excluded_memory_ids=request.excluded_memory_ids,
+                excluded_lesson_ids=request.excluded_lesson_ids,
+                min_score=request.min_score,
+                min_lesson_score=request.min_lesson_score,
             )
         )
         if request.session_id:
@@ -414,11 +429,19 @@ class RuntimeApiService(ContextService):
             )
         )
         self._apply_session_outcome_feedback(request.session_id, request.success, request.tests, request.remaining_risk)
+        # Tri-state: None means the session ended without an outcome signal
+        # (hook-driven stop with no test evidence) — neither completed nor failed.
+        if request.success is True:
+            session_status = "completed"
+        elif request.success is False:
+            session_status = "failed"
+        else:
+            session_status = "stopped"
         self.db.execute(
             "UPDATE work_sessions SET status = ?, updated_at = ? WHERE id = ?",
-            ("completed" if request.success else "failed", now(), request.session_id),
+            (session_status, now(), request.session_id),
         )
-        if not request.success:
+        if request.success is False:
             self.record_work_event(
                 WorkEventRequest(
                     session_id=request.session_id,
@@ -883,7 +906,7 @@ class RuntimeApiService(ContextService):
             probe_seeds = self._seed_candidates(probe_request.goal, probe_request.scope, MemoryIntent.FULL, include_stale=True)
             probe_expanded = self._expand_graph(probe_seeds, probe_request.scope)
             probe_ranked = sorted(probe_expanded.values(), key=lambda c: c.score, reverse=True)
-            _, probe_selected = self._compile_workspace(probe_request, probe_ranked, MemoryIntent.FULL)
+            _, probe_selected, _ = self._compile_workspace(probe_request, probe_ranked, MemoryIntent.FULL)
             probe_stale_ids = {
                 item.memory.id
                 for item in probe_selected

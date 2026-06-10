@@ -1,27 +1,36 @@
 # Engram Instructions for Claude Code
 
-Before non-trivial engineering work, call `engram_start` and `engram_prepare`.
+Engram runs hook-first. With the hooks from
+`docs/integrations/claude-settings.engram.example.json` installed in assist
+mode, the lifecycle is automatic and deliberately quiet:
 
-Policy modes are optional: `off` disables hook activity, `advisory` relies on
-instructions only, `assist` auto-injects/records through hooks when available,
-and `enforce` fails missing hook lifecycle checkpoints.
+- **One packet per session.** `SessionStart` (and the first `UserPromptSubmit`)
+  injects a slim context packet — lessons, prior failures, warnings — sized
+  under Claude Code's 10k-char hook output cap. Later prompts inject nothing
+  unless genuinely new high-signal memory appears (`--reinject delta`, the
+  default; use `off` for strict start-only or `full` for legacy per-prompt
+  injection, also settable via `ENGRAM_HOOK_REINJECT`).
+- **Reactive anti-repeat cards.** When a `PostToolUse` / `PostToolUseFailure`
+  failure matches a Lesson Card from an earlier session, Engram emits one
+  compact card ("known failure / avoid X / fix Y / proof Z") via
+  `hookSpecificOutput.additionalContext`. Each lesson speaks at most once per
+  session, capped at five cards.
+- **Silent capture.** Failed commands, test results, and outcomes are recorded
+  without printing anything. `Stop` derives success from test evidence
+  (fail→pass = success, no signal = no reinforcement) and `PreCompact` runs
+  consolidation.
 
-During work, call `engram_record` for decisions, rejected approaches, failed
-commands, test results, user corrections, and file-specific lessons.
+What the agent should still do through MCP:
 
-Use `engram_observe` or `engram_record` with kind `note` for uncertain assistant
-inferences; review inbox items before trusting them.
+- `engram_record` for what hooks cannot see: decisions, rejected approaches,
+  user corrections, open loops.
+- `engram_lessons` / `engram_error_book` (`mode: "structured"`) before retrying
+  a known-fragile area; `engram_think` on a mid-session pivot.
+- `engram_inspect`, `engram_audit`, `engram_inbox` when recall looks stale or
+  surprising.
 
-Before finalizing, call `engram_finish` with the outcome, tests run, and remaining
-risk. Periodically call `engram_sleep` to consolidate raw episodes into the Error
-Book and living engineering wiki.
-
-Use `engram_lessons` and `engram_error_book` with `mode: "structured"` before retrying
-known failures. Use `engram_inspect`, `engram_audit`, and `engram_inbox` when a recalled
-memory looks stale or surprising.
+Policy modes: `off` (no hook activity), `advisory` (one reminder per session),
+`assist` (default, behavior above), `enforce` (tool/stop checkpoints fail
+without a prepared session).
 
 Use Engram for engineering memory, not source-code indexing.
-
-For automatic context injection, configure Claude Code hooks with
-`docs/integrations/claude-settings.engram.example.json`. The `UserPromptSubmit`
-hook injects `engram_prepare` output before Claude reasons about the prompt.

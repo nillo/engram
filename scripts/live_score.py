@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -10,6 +11,7 @@ from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1]
 SCOPE = "live/score"
+HOOK_SCOPE = "live/hook-score"
 DEMO_FILE = "server/engram/recall_service.py"
 DEMO_SYMBOL = "RecallService._expand_graph"
 
@@ -104,6 +106,45 @@ def main() -> int:
         replay_path.write_text(json.dumps(replay), encoding="utf-8")
         replayed = replay_mem("replay", "run", str(replay_path))
 
+        # Hook scenario: speak-once injection + reactive anti-repeat card.
+        hook_db = temp / "hook.sqlite3"
+
+        def hook(event: str, payload: dict[str, Any]) -> str:
+            return run_hook(
+                ["uv", "run", "engram-hook", event, "--agent", "claude-code", "--db", str(hook_db)],
+                payload,
+            )
+
+        seeded = run_json(
+            [*command, "--db", str(hook_db), "work", "start", "Stabilize payment webhook", "--scope", HOOK_SCOPE, "--agent", "claude-code"]
+        )
+        run_json(
+            [
+                *command,
+                "--db",
+                str(hook_db),
+                "work",
+                "record",
+                seeded["session_id"],
+                "approach_rejected",
+                "Do not retry the flaky payment webhook timeout test without exponential backoff.",
+            ]
+        )
+        prompt_payload = {"session_id": "hook-live", "prompt": "Fix the flaky payment webhook timeout test"}
+        hook_first = hook("UserPromptSubmit", prompt_payload)
+        hook_second = hook("UserPromptSubmit", prompt_payload)
+        failure_payload = {
+            "session_id": "hook-live",
+            "tool_name": "Bash",
+            "tool_input": {"command": "uv run pytest tests/test_payment.py -q"},
+            "tool_response": {
+                "output": "flaky payment webhook timeout test failed; retry needs exponential backoff\n1 failed in 0.3s",
+                "exit_code": 1,
+            },
+        }
+        hook_card = hook("PostToolUse", failure_payload)
+        hook_card_repeat = hook("PostToolUse", failure_payload)
+
         packet = prepare["workspace"]["context_packet"]
         metrics = {metric["name"]: metric["value"] for metric in eval_run["metrics"]}
         checks = [
@@ -121,6 +162,10 @@ def main() -> int:
             ("doctor_counts", doctor.get("lessons", 0) >= 1 and doctor.get("pending_inbox", 0) >= 1, 6),
             ("integrity_ok", integrity.get("status") == "ok", 8),
             ("replay_works", replayed.get("events_replayed", 0) >= 1, 6),
+            ("hook_first_prompt_injects", "payment webhook" in hook_first, 6),
+            ("hook_second_prompt_silent", hook_second.strip() == "", 8),
+            ("hook_reactive_card_known_failure", is_reactive_card(hook_card, "exponential backoff"), 8),
+            ("hook_repeat_failure_silent", hook_card_repeat.strip() == "", 6),
         ]
 
         earned = sum(points for _, passed, points in checks if passed)
@@ -151,6 +196,32 @@ def has_structured_error_book(entries: list[dict[str, Any]]) -> bool:
         and entry.get("proof_test") == "tests/test_runtime.py"
         for entry in entries
     )
+
+
+def is_reactive_card(stdout: str, expected_fragment: str) -> bool:
+    try:
+        payload = json.loads(stdout.strip())
+    except (json.JSONDecodeError, ValueError):
+        return False
+    context = (payload.get("hookSpecificOutput") or {}).get("additionalContext") or ""
+    return "known failure" in context and expected_fragment in context
+
+
+def run_hook(command: list[str], payload: dict[str, Any]) -> str:
+    completed = subprocess.run(
+        command,
+        cwd=ROOT,
+        text=True,
+        capture_output=True,
+        check=False,
+        input=json.dumps(payload),
+        env={**os.environ, "ENGRAM_SCOPE": HOOK_SCOPE},
+    )
+    if completed.returncode != 0:
+        sys.stderr.write(completed.stderr)
+        sys.stderr.write(completed.stdout)
+        raise SystemExit(completed.returncode)
+    return completed.stdout
 
 
 def run_json(command: list[str]) -> Any:

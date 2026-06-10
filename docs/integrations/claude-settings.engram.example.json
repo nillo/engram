@@ -1,5 +1,15 @@
 {
   "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "uv run engram-hook SessionStart --agent claude-code --policy assist"
+          }
+        ]
+      }
+    ],
     "UserPromptSubmit": [
       {
         "hooks": [
@@ -12,11 +22,22 @@
     ],
     "PostToolUse": [
       {
-        "matcher": "Bash|Edit|MultiEdit|Write|Read",
+        "matcher": "Bash|Edit|MultiEdit|Write",
         "hooks": [
           {
             "type": "command",
             "command": "uv run engram-hook PostToolUse --agent claude-code --policy assist"
+          }
+        ]
+      }
+    ],
+    "PostToolUseFailure": [
+      {
+        "matcher": "Bash|Edit|MultiEdit|Write",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "uv run engram-hook PostToolUseFailure --agent claude-code --policy assist"
           }
         ]
       }

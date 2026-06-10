@@ -31,6 +31,7 @@ class ContextMeter:
         candidate_count: int = 0,
         baseline_text: str | None = None,
         baseline_tokens: int | None = None,
+        selected_lesson_count: int = 0,
     ) -> ContextStats:
         packet_tokens, source = self.estimate_tokens(packet, provider_profile)
         baseline_estimate: int | None = None
@@ -56,5 +57,7 @@ class ContextMeter:
             savings_confidence=confidence,
             selected_memory_count=selected_memory_count,
             dropped_low_roi_count=max(0, candidate_count - selected_memory_count),
-            abstained=selected_memory_count == 0,
+            # A lessons-only packet is real recall, not an abstention.
+            abstained=selected_memory_count == 0 and selected_lesson_count == 0,
+            selected_lesson_count=selected_lesson_count,
         )

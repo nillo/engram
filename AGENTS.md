@@ -1,19 +1,17 @@
 # AGENTS Instructions
 
 <!-- engram:start -->
-## Engram Memory Instructions for Codex
+## Engram Memory (Codex)
 
-Use Engram as the engineering memory layer for this repository.
+Engram is this repository's engineering memory. In assist mode the hooks do the
+lifecycle work automatically: one context packet at session start, a warning
+card when a tool failure matches a known lesson, and silent capture of failures
+and outcomes in between. Do not re-prepare or re-inject memory yourself.
 
-- Policy modes are optional: `off` disables hook activity, `advisory` relies on instructions only, `assist` auto-injects/records through hooks when available, and `enforce` fails missing hook lifecycle checkpoints.
-- Before non-trivial coding work, call `engram_prepare` with the current goal, repo scope, and known files/symbols.
-- Start durable work with `engram_start` when the task spans meaningful implementation or debugging.
-- During work, call `engram_record` for decisions, rejected approaches, failed commands, test results, user corrections, file references, and remaining open loops.
-- Use `engram_observe` or `engram_record` with kind `note` for uncertain assistant inferences; those memories require inbox review before they are trusted.
-- Before retrying known failure areas, inspect `engram_lessons` and `engram_error_book` with `mode: "structured"`.
-- Before final response, call `engram_finish` with the outcome, tests run, files touched, and remaining risk.
-- Use `engram_inbox`, `engram_inspect`, and `engram_audit` when recalled memory looks stale, weak, or surprising.
-- Use Engram for engineering experience only. Do not treat it as a source-code index or a replacement for tests.
+- Call `engram_record` for what hooks cannot see: decisions, rejected approaches, user corrections, and open loops.
+- Before retrying a known-fragile area, check `engram_lessons` or `engram_error_book` (`mode: "structured"`).
+- Use `engram_think` if the task pivots and you need fresh recall mid-session.
+- Engram stores experience, not source code; it is not a code index or a substitute for tests.
 
-If MCP tools are unavailable, use the CLI fallback: `uv run engram ...`.
+CLI fallback when MCP is unavailable: `uv run engram ...`.
 <!-- engram:end -->

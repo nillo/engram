@@ -168,10 +168,17 @@ def render_context_stats_table(stats: ContextStats | None) -> str:
             ("Confidence", stats.savings_confidence),
             ("Budget", stats.budget_tokens),
             ("Selected memories", stats.selected_memory_count),
+            ("Selected lessons", stats.selected_lesson_count),
             ("Dropped candidates", stats.dropped_low_roi_count),
             ("Estimation source", stats.token_estimation_source),
             ("Provider profile", stats.provider_profile),
         ]
+        if stats.injection_count is not None:
+            rows.append(("Session injections", stats.injection_count))
+        if stats.dedup_suppressed is not None:
+            rows.append(("Dedup suppressed", stats.dedup_suppressed))
+        if stats.injected_tokens_session_total is not None:
+            rows.append(("Session tokens injected", stats.injected_tokens_session_total))
     label_width = max(len(label) for label, _ in rows)
     value_width = max(len(_format_stat_value(value)) for _, value in rows)
     separator = f"{'-' * label_width}  {'-' * value_width}"
